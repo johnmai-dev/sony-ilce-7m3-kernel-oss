@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/kernel/irq/chip.c
  *
@@ -136,7 +137,7 @@ struct irq_data *irq_get_irq_data(unsigned int irq)
 }
 EXPORT_SYMBOL_GPL(irq_get_irq_data);
 
-static void irq_state_clr_disabled(struct irq_desc *desc)
+void irq_state_clr_disabled(struct irq_desc *desc)
 {
 	irqd_clear(&desc->irq_data, IRQD_IRQ_DISABLED);
 }

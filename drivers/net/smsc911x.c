@@ -1,3 +1,4 @@
+/* 2012-08-14: File changed by Sony Corporation */
 /***************************************************************************
  *
  * Copyright (C) 2004-2008 SMSC
@@ -1083,10 +1084,8 @@ smsc911x_rx_counterrors(struct net_device *dev, unsigned int rxstat)
 
 /* Quickly dumps bad packets */
 static void
-smsc911x_rx_fastforward(struct smsc911x_data *pdata, unsigned int pktbytes)
+smsc911x_rx_fastforward(struct smsc911x_data *pdata, unsigned int pktwords)
 {
-	unsigned int pktwords = (pktbytes + NET_IP_ALIGN + 3) >> 2;
-
 	if (likely(pktwords >= 4)) {
 		unsigned int timeout = 500;
 		unsigned int val;
@@ -1150,7 +1149,7 @@ static int smsc911x_poll(struct napi_struct *napi, int budget)
 			continue;
 		}
 
-		skb = netdev_alloc_skb(dev, pktlength + NET_IP_ALIGN);
+		skb = netdev_alloc_skb(dev, pktwords << 2);
 		if (unlikely(!skb)) {
 			SMSC_WARN(pdata, rx_err,
 				  "Unable to allocate skb for rx packet");
@@ -1160,14 +1159,12 @@ static int smsc911x_poll(struct napi_struct *napi, int budget)
 			break;
 		}
 
-		skb->data = skb->head;
-		skb_reset_tail_pointer(skb);
+		pdata->ops->rx_readfifo(pdata,
+				 (unsigned int *)skb->data, pktwords);
 
 		/* Align IP on 16B boundary */
 		skb_reserve(skb, NET_IP_ALIGN);
 		skb_put(skb, pktlength - 4);
-		pdata->ops->rx_readfifo(pdata,
-				 (unsigned int *)skb->head, pktwords);
 		skb->protocol = eth_type_trans(skb, dev);
 		skb_checksum_none_assert(skb);
 		netif_receive_skb(skb);
@@ -1390,7 +1387,7 @@ static int smsc911x_open(struct net_device *dev)
 	smsc911x_reg_write(pdata, FIFO_INT, temp);
 
 	/* set RX Data offset to 2 bytes for alignment */
-	smsc911x_reg_write(pdata, RX_CFG, (2 << 8));
+	smsc911x_reg_write(pdata, RX_CFG, (NET_IP_ALIGN << 8));
 
 	/* enable NAPI polling before enabling RX interrupts */
 	napi_enable(&pdata->napi);
@@ -1433,6 +1430,13 @@ static int smsc911x_stop(struct net_device *dev)
 	/* Bring the PHY down */
 	if (pdata->phy_dev)
 		phy_stop(pdata->phy_dev);
+
+#ifdef CONFIG_ARCH_EJ
+	/* Reset PHY is required before software reset.
+	 *   Software reset will be issue on next ndo_open.
+	 */
+	smsc911x_reg_write(pdata, PMT_CTRL, PMT_CTRL_PHY_RST_);
+#endif
 
 	SMSC_TRACE(pdata, ifdown, "Interface stopped");
 	return 0;
@@ -2135,7 +2139,11 @@ static int __devinit smsc911x_drv_probe(struct platform_device *pdev)
 		goto out_0;
 	}
 
+#if defined(CONFIG_ARCH_EJ)
+	dev = alloc_netdev(sizeof(struct smsc911x_data), "dbg%d", ether_setup);
+#else
 	dev = alloc_etherdev(sizeof(struct smsc911x_data));
+#endif
 	if (!dev) {
 		pr_warn("Could not allocate device\n");
 		retval = -ENOMEM;
@@ -2194,6 +2202,8 @@ static int __devinit smsc911x_drv_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, dev);
+
+	netif_carrier_off(dev);
 
 	retval = register_netdev(dev);
 	if (retval) {
@@ -2266,24 +2276,95 @@ out_0:
 
 /* TODO: implement freeze/thaw callbacks for hibernation.*/
 
+#ifdef CONFIG_SNSC_SSBOOT
+static struct smsc911x_ctx {
+	u_int32_t int_cfg;
+	u_int32_t word_swap;
+} saved_regs;
+#endif
+
 static int smsc911x_suspend(struct device *dev)
 {
 	struct net_device *ndev = dev_get_drvdata(dev);
+#ifndef CONFIG_ARCH_EJ
 	struct smsc911x_data *pdata = netdev_priv(ndev);
-
+#ifdef CONFIG_SNSC_SSBOOT
+	struct smsc911x_ctx *regs = &saved_regs;
+#endif
 	/* enable wake on LAN, energy detection and the external PME
 	 * signal. */
 	smsc911x_reg_write(pdata, PMT_CTRL,
 		PMT_CTRL_PM_MODE_D1_ | PMT_CTRL_WOL_EN_ |
 		PMT_CTRL_ED_EN_ | PMT_CTRL_PME_EN_);
 
+#ifdef CONFIG_SNSC_SSBOOT
+	if (!netif_running(ndev)) {
+		printk(KERN_INFO "%s: netif not running\n", __FUNCTION__);
+	return 0;
+	}
+
+	smsc911x_stop(ndev);
+
+	netif_device_detach(ndev);
+
+	/* save register settings */
+	regs->int_cfg   = smsc911x_reg_read(pdata, INT_CFG);
+	regs->word_swap = smsc911x_reg_read(pdata, WORD_SWAP);
+#endif
+#else
+	if (ndev) {
+		if (netif_running(ndev)) {
+			netif_device_detach(ndev);
+			smsc911x_stop(ndev);
+		}
+	}
+#endif
 	return 0;
 }
 
 static int smsc911x_resume(struct device *dev)
 {
 	struct net_device *ndev = dev_get_drvdata(dev);
+#ifndef CONFIG_ARCH_EJ
 	struct smsc911x_data *pdata = netdev_priv(ndev);
+
+#ifdef CONFIG_SNSC_SSBOOT
+	struct smsc911x_ctx *regs = &saved_regs;
+	int ret;
+
+	/* disable all interrupts */
+	smsc911x_reg_write(pdata, INT_EN, 0);
+	smsc911x_reg_write(pdata, INT_CFG, regs->int_cfg & ~INT_CFG_IRQ_EN_);
+
+	/* restore register settings */
+	smsc911x_reg_write(pdata, WORD_SWAP, regs->word_swap);
+
+	/* clear all interrupts */
+	smsc911x_reg_write(pdata, INT_STS, 0xFFFFFFFF);
+
+
+	if (!netif_running(ndev)) {
+		return 0;
+	}
+
+	ret = smsc911x_phy_reset(pdata);
+	if (ret < 0) {
+		printk(KERN_CRIT
+			"%s: smsc911x_phy_reset() failed.\n", __FUNCTION__);
+		return -ENODEV;
+	}
+	ret = smsc911x_open(ndev);
+	if (ret < 0) {
+		printk(KERN_CRIT
+			"%s: smsc911x_open() failed.\n", __FUNCTION__);
+		return -ENODEV;
+	}
+
+	netif_device_attach(ndev);
+	netif_wake_queue(ndev);
+
+	return 0;
+#else
 	unsigned int to = 100;
 
 	/* Note 3.11 from the datasheet:
@@ -2299,6 +2380,16 @@ static int smsc911x_resume(struct device *dev)
 		udelay(1000);
 
 	return (to == 0) ? -EIO : 0;
+#endif
+#else
+	if (ndev) {
+		if (netif_running(ndev)) {
+			smsc911x_open(ndev);
+			netif_device_attach(ndev);
+		}
+	}
+	return 0;
+#endif
 }
 
 static const struct dev_pm_ops smsc911x_pm_ops = {

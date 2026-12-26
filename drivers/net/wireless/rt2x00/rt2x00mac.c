@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
 	Copyright (C) 2004 - 2009 Ivo van Doorn <IvDoorn@gmail.com>
 	<http://rt2x00.serialmonkey.com>

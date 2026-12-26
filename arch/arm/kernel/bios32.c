@@ -273,7 +273,7 @@ DECLARE_PCI_FIXUP_HEADER(PCI_VENDOR_ID_ITE, PCI_DEVICE_ID_ITE_8152, pci_fixup_it
 
 
 
-void __devinit pcibios_update_irq(struct pci_dev *dev, int irq)
+void pcibios_update_irq(struct pci_dev *dev, int irq)
 {
 	if (debug_pci)
 		printk("PCI: Assigning IRQ %02d to %s\n", irq, pci_name(dev));
@@ -369,7 +369,7 @@ void pcibios_fixup_bus(struct pci_bus *bus)
 		switch (dev->class >> 8) {
 		case PCI_CLASS_BRIDGE_PCI:
 			pci_read_config_word(dev, PCI_BRIDGE_CONTROL, &status);
-			status |= PCI_BRIDGE_CTL_PARITY|PCI_BRIDGE_CTL_MASTER_ABORT;
+			status |= PCI_BRIDGE_CTL_PARITY|PCI_BRIDGE_CTL_MASTER_ABORT|PCI_BRIDGE_CTL_SERR;
 			status &= ~(PCI_BRIDGE_CTL_BUS_RESET|PCI_BRIDGE_CTL_FAST_BACK);
 			pci_write_config_word(dev, PCI_BRIDGE_CONTROL, status);
 			break;
@@ -404,6 +404,7 @@ void pcibios_fixup_bus(struct pci_bus *bus)
 			bus->bridge_ctl |= PCI_BRIDGE_CTL_FAST_BACK;
 		if (features & PCI_COMMAND_PARITY)
 			bus->bridge_ctl |= PCI_BRIDGE_CTL_PARITY;
+		bus->bridge_ctl |= PCI_BRIDGE_CTL_SERR;
 	}
 
 	/*
@@ -521,6 +522,12 @@ static void __init pcibios_init_hw(struct hw_pci *hw)
 				panic("PCI: unable to scan bus!");
 
 			busnr = sys->bus->subordinate + 1;
+#if defined(CONFIG_HOTPLUG_PCI) && defined(CONFIG_ARCH_CXD900X0BASED)
+# define PCI_NR1_BUSNR	128
+			if (busnr < PCI_NR1_BUSNR) {
+				busnr = PCI_NR1_BUSNR;
+			}
+#endif /* CONFIG_HOTPLUG_PCI && CONFIG_ARCH_CXD900X0BASED */
 
 			list_add(&sys->node, &hw->buses);
 		} else {
@@ -630,11 +637,13 @@ int pcibios_enable_device(struct pci_dev *dev, int mask)
 			continue;
 
 		r = dev->resource + idx;
+#ifndef CONFIG_EJ_PCI_RES_START_ZERO
 		if (!r->start && r->end) {
 			printk(KERN_ERR "PCI: Device %s not available because"
 			       " of resource collisions\n", pci_name(dev));
 			return -EINVAL;
 		}
+#endif
 		if (r->flags & IORESOURCE_IO)
 			cmd |= PCI_COMMAND_IO;
 		if (r->flags & IORESOURCE_MEM)
@@ -648,7 +657,7 @@ int pcibios_enable_device(struct pci_dev *dev, int mask)
 		cmd |= PCI_COMMAND_IO | PCI_COMMAND_MEMORY;
 
 	if (cmd != old_cmd) {
-		printk("PCI: enabling device %s (%04x -> %04x)\n",
+		printk(KERN_INFO "PCI: enabling device %s (%04x -> %04x)\n",
 		       pci_name(dev), old_cmd, cmd);
 		pci_write_config_word(dev, PCI_COMMAND, cmd);
 	}

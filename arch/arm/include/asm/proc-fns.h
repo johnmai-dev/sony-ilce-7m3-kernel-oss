@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/proc-fns.h
  *
@@ -82,13 +83,13 @@ extern void cpu_do_switch_mm(unsigned long pgd_phys, struct mm_struct *mm);
 extern void cpu_set_pte_ext(pte_t *ptep, pte_t pte, unsigned int ext);
 extern void cpu_reset(unsigned long addr) __attribute__((noreturn));
 #else
-#define cpu_proc_init()			processor._proc_init()
-#define cpu_proc_fin()			processor._proc_fin()
-#define cpu_reset(addr)			processor.reset(addr)
-#define cpu_do_idle()			processor._do_idle()
-#define cpu_dcache_clean_area(addr,sz)	processor.dcache_clean_area(addr,sz)
-#define cpu_set_pte_ext(ptep,pte,ext)	processor.set_pte_ext(ptep,pte,ext)
-#define cpu_do_switch_mm(pgd,mm)	processor.switch_mm(pgd,mm)
+#define cpu_proc_init			processor._proc_init
+#define cpu_proc_fin			processor._proc_fin
+#define cpu_reset			processor.reset
+#define cpu_do_idle			processor._do_idle
+#define cpu_dcache_clean_area		processor.dcache_clean_area
+#define cpu_set_pte_ext			processor.set_pte_ext
+#define cpu_do_switch_mm		processor.switch_mm
 #endif
 
 extern void cpu_resume(void);
@@ -99,12 +100,17 @@ extern void cpu_resume(void);
 
 #define cpu_switch_mm(pgd,mm) cpu_do_switch_mm(virt_to_phys(pgd),mm)
 
+#ifndef CONFIG_EJ_SPLIT_SHIFT
+# define TTB_SPLIT_N 0
+#else
+# define TTB_SPLIT_N CONFIG_EJ_SPLIT_SHIFT
+#endif
 #define cpu_get_pgd()	\
 	({						\
 		unsigned long pg;			\
 		__asm__("mrc	p15, 0, %0, c2, c0, 0"	\
 			 : "=r" (pg) : : "cc");		\
-		pg &= ~0x3fff;				\
+		pg &= ~((1 << (14 - TTB_SPLIT_N))-1);		\
 		(pgd_t *)phys_to_virt(pg);		\
 	})
 

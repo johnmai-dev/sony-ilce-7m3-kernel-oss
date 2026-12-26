@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 /* thread_info.h: common low-level thread information accessors
  *
  * Copyright (C) 2002  David Howells (dhowells@redhat.com)
@@ -122,6 +123,16 @@ static inline void set_restore_sigmask(void)
 	set_thread_flag(TIF_SIGPENDING);
 }
 #endif	/* TIF_RESTORE_SIGMASK && !HAVE_SET_RESTORE_SIGMASK */
+
+#if defined(CONFIG_SNSC_MULTI_STACK_SIZES) || defined(CONFIG_STACK_EXTENSIONS)
+extern void init_alt_stack_pool(void);
+extern struct thread_info *alloc_alt_thread_info(gfp_t mask);
+extern int free_alt_thread_info(struct thread_info *ti);
+#else
+#define init_alt_stack_pool() do {} while (0)
+#define alloc_alt_thread_info(mask) (NULL)
+#define free_alt_thread_info(ti) do {} while (0)
+#endif
 
 #endif	/* __KERNEL__ */
 

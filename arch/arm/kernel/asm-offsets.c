@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Copyright (C) 1995-2003 Russell King
  *               2001-2002 Keith Owens
@@ -47,8 +48,13 @@ int main(void)
   DEFINE(TSK_STACK_CANARY,	offsetof(struct task_struct, stack_canary));
 #endif
   BLANK();
+  DEFINE(TU_THREAD_INFO,	offsetof(union thread_union, thread_info));
+  DEFINE(THREAD_INFO_SZ,	sizeof(struct thread_info));
   DEFINE(TI_FLAGS,		offsetof(struct thread_info, flags));
   DEFINE(TI_PREEMPT,		offsetof(struct thread_info, preempt_count));
+#ifdef CONFIG_THREAD_INFO_INDIRECT
+  DEFINE(TI_TI_PTR,		offsetof(struct thread_info, ti_ptr));
+#endif
   DEFINE(TI_ADDR_LIMIT,		offsetof(struct thread_info, addr_limit));
   DEFINE(TI_TASK,		offsetof(struct thread_info, task));
   DEFINE(TI_EXEC_DOMAIN,	offsetof(struct thread_info, exec_domain));
@@ -57,8 +63,15 @@ int main(void)
   DEFINE(TI_CPU_SAVE,		offsetof(struct thread_info, cpu_context));
   DEFINE(TI_USED_CP,		offsetof(struct thread_info, used_cp));
   DEFINE(TI_TP_VALUE,		offsetof(struct thread_info, tp_value));
+#if !defined(CONFIG_EJ_REDUCE_THREADINFO) || defined(CONFIG_HAVE_FPSTATE)
   DEFINE(TI_FPSTATE,		offsetof(struct thread_info, fpstate));
+#endif
+#if !defined(CONFIG_EJ_REDUCE_THREADINFO) || defined(CONFIG_VFP)
   DEFINE(TI_VFPSTATE,		offsetof(struct thread_info, vfpstate));
+#endif
+#ifdef CONFIG_SMP
+  DEFINE(VFP_CPU,		offsetof(union vfp_state, hard.cpu));
+#endif
 #ifdef CONFIG_ARM_THUMBEE
   DEFINE(TI_THUMBEE_STATE,	offsetof(struct thread_info, thumbee_state));
 #endif

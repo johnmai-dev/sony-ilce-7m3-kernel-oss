@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * (C) 1997 Linus Torvalds
  * (C) 1999 Andrea Arcangeli <andrea@suse.de> (dynamic inode allocation)
@@ -22,6 +23,9 @@
 #include <linux/mount.h>
 #include <linux/async.h>
 #include <linux/posix_acl.h>
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+#include <linux/mempolicy.h>
+#endif
 #include <linux/prefetch.h>
 #include <linux/ima.h>
 #include <linux/cred.h>
@@ -176,7 +180,7 @@ int inode_init_always(struct super_block *sb, struct inode *inode)
 	mutex_init(&inode->i_mutex);
 	lockdep_set_class(&inode->i_mutex, &sb->s_type->i_mutex_key);
 
-	init_rwsem(&inode->i_alloc_sem);
+	init_anon_rwsem(&inode->i_alloc_sem);
 	lockdep_set_class(&inode->i_alloc_sem, &sb->s_type->i_alloc_sem_key);
 
 	mapping->a_ops = &empty_aops;
@@ -186,6 +190,18 @@ int inode_init_always(struct super_block *sb, struct inode *inode)
 	mapping->assoc_mapping = NULL;
 	mapping->backing_dev_info = &default_backing_dev_info;
 	mapping->writeback_index = 0;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	mapping->nodeorder = NODEORDER_UNKNOWN;
+	/* open_type will decide which type(RO/RW) of node will
+	 * this file's page cache be allocated from.
+	 *
+	 * open_type is initialized as OPENTYPE_RO. Once the file
+	 * is opened by a non-RO way, it turns into OPENTYPE_RW,
+	 * and won't turn back to OPENTYPE_RO, until it's i_node
+	 * disappeared from memory.
+	 */
+	mapping->open_type = OPENTYPE_RO;
+#endif
 
 	/*
 	 * If the block_device provides a backing_dev_info for client

@@ -1,3 +1,4 @@
+/* 2012-03-27: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/cacheflush.h
  *
@@ -108,6 +109,9 @@ struct cpu_cache_fns {
 	void (*dma_unmap_area)(const void *, size_t, int);
 
 	void (*dma_flush_range)(const void *, const void *);
+#ifdef CONFIG_PAGECACHE_PREALLOC
+	void (*dma_flush_all)(unsigned int, unsigned int *, unsigned int *);
+#endif
 };
 
 /*
@@ -135,6 +139,9 @@ extern struct cpu_cache_fns cpu_cache;
 #define dmac_unmap_area			cpu_cache.dma_unmap_area
 #define dmac_flush_range		cpu_cache.dma_flush_range
 
+# ifdef CONFIG_PAGECACHE_PREALLOC
+#define dmac_flush_all			cpu_cache.dma_flush_all
+# endif
 #else
 
 extern void __cpuc_flush_icache_all(void);
@@ -154,6 +161,9 @@ extern void __cpuc_flush_dcache_area(void *, size_t);
 extern void dmac_map_area(const void *, size_t, int);
 extern void dmac_unmap_area(const void *, size_t, int);
 extern void dmac_flush_range(const void *, const void *);
+# ifdef CONFIG_PAGECACHE_PREALLOC
+extern void dmac_flush_all(unsigned int, unsigned int *, unsigned int *);
+# endif
 
 #endif
 
@@ -199,6 +209,11 @@ extern void copy_to_user_page(struct vm_area_struct *, struct page *,
 #define __flush_icache_preferred	__flush_icache_all_generic
 #endif
 
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+/* I-cache has invalidated on this CPU */
+extern cpumask_t icache_invalidated;
+#endif
+
 static inline void __flush_icache_all(void)
 {
 	__flush_icache_preferred();
@@ -215,7 +230,9 @@ static inline void vivt_flush_cache_mm(struct mm_struct *mm)
 static inline void
 vivt_flush_cache_range(struct vm_area_struct *vma, unsigned long start, unsigned long end)
 {
-	if (cpumask_test_cpu(smp_processor_id(), mm_cpumask(vma->vm_mm)))
+	struct mm_struct *mm = vma->vm_mm;
+
+	if (!mm || cpumask_test_cpu(smp_processor_id(), mm_cpumask(mm)))
 		__cpuc_flush_user_range(start & PAGE_MASK, PAGE_ALIGN(end),
 					vma->vm_flags);
 }
@@ -223,7 +240,9 @@ vivt_flush_cache_range(struct vm_area_struct *vma, unsigned long start, unsigned
 static inline void
 vivt_flush_cache_page(struct vm_area_struct *vma, unsigned long user_addr, unsigned long pfn)
 {
-	if (cpumask_test_cpu(smp_processor_id(), mm_cpumask(vma->vm_mm))) {
+	struct mm_struct *mm = vma->vm_mm;
+
+	if (!mm || cpumask_test_cpu(smp_processor_id(), mm_cpumask(mm))) {
 		unsigned long addr = user_addr & PAGE_MASK;
 		__cpuc_flush_user_range(addr, addr + PAGE_SIZE, vma->vm_flags);
 	}
@@ -249,7 +268,7 @@ extern void flush_cache_page(struct vm_area_struct *vma, unsigned long user_addr
  * Harvard caches are synchronised for the user space address range.
  * This is used for the ARM private sys_cacheflush system call.
  */
-#define flush_cache_user_range(vma,start,end) \
+#define flush_cache_user_range(start,end) \
 	__cpuc_coherent_user_range((start) & PAGE_MASK, PAGE_ALIGN(end))
 
 /*
@@ -278,6 +297,10 @@ extern void flush_cache_page(struct vm_area_struct *vma, unsigned long user_addr
  */
 #define ARCH_IMPLEMENTS_FLUSH_DCACHE_PAGE 1
 extern void flush_dcache_page(struct page *);
+#ifdef CONFIG_EJ_CACHE_COHERENCY_EXPAND
+#define ARCH_HAS_COHERENT_PAGE
+extern void coherent_page(struct page *, int);
+#endif /* CONFIG_EJ_CACHE_COHERENCY_EXPAND */
 
 static inline void flush_kernel_vmap_range(void *addr, int size)
 {

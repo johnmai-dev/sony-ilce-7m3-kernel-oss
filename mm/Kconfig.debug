@@ -16,6 +16,15 @@ config DEBUG_PAGEALLOC
 	  that would result in incorrect warnings of memory corruption after
 	  a resume because free pages are not saved to the suspend image.
 
+config SNSC_DEBUG_PAGEALLOC_AND_POISONING
+	bool "Debug page memory allocations and poisoning"
+	depends on DEBUG_PAGEALLOC
+	depends on !PAGE_POISONING
+	select WANT_PAGE_DEBUG_FLAGS
+	---help---
+	  To detect memory corruption by DMA, page poisoning is also
+	  required.
+
 config WANT_PAGE_DEBUG_FLAGS
 	bool
 

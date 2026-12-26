@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * probe-event.c : perf-probe definition to probe_events format converter
  *

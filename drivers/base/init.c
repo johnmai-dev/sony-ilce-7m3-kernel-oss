@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 /*
  * Copyright (c) 2002-3 Patrick Mochel
  * Copyright (c) 2002-3 Open Source Development Labs
@@ -34,4 +35,7 @@ void __init driver_init(void)
 	system_bus_init();
 	cpu_dev_init();
 	memory_dev_init();
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+ 	sec_grp_dev_init();
+#endif
 }

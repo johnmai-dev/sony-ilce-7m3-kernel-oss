@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * trace_output.c
  *
@@ -588,6 +589,11 @@ int trace_print_lat_fmt(struct trace_seq *s, struct trace_entry *entry)
 
 	if (entry->preempt_count)
 		ret = trace_seq_printf(s, "%x", entry->preempt_count);
+	else
+		ret = trace_seq_putc(s, '.');
+
+	if (entry->migrate_disable)
+		ret = trace_seq_printf(s, "%x", entry->migrate_disable);
 	else
 		ret = trace_seq_putc(s, '.');
 

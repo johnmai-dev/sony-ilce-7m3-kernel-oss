@@ -1,8 +1,8 @@
 #
 # Makefile for the linux kernel.
 #
+obj-y	:= gic.o
 
-obj-$(CONFIG_ARM_GIC)		+= gic.o
 obj-$(CONFIG_ARM_VIC)		+= vic.o
 obj-$(CONFIG_ICST)		+= icst.o
 obj-$(CONFIG_PL330)		+= pl330.o
@@ -17,3 +17,8 @@ obj-$(CONFIG_ARCH_IXP2000)	+= uengine.o
 obj-$(CONFIG_ARCH_IXP23XX)	+= uengine.o
 obj-$(CONFIG_PCI_HOST_ITE8152)  += it8152.o
 obj-$(CONFIG_ARM_TIMER_SP804)	+= timer-sp.o
+obj-$(CONFIG_WARM_BOOT_IMAGE)  += warm.o wbi_cmpr.o
+obj-$(CONFIG_WBI_DEV_XMODEM)   += xmodem.o
+
+GCOV_PROFILE_warm.o := n
+

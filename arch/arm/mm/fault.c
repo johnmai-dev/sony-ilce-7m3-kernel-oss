@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/fault.c
  *
@@ -42,7 +43,7 @@ static inline int fsr_fs(unsigned int fsr)
 #ifdef CONFIG_MMU
 
 #ifdef CONFIG_KPROBES
-static inline int notify_page_fault(struct pt_regs *regs, unsigned int fsr)
+static inline int __kprobes notify_page_fault(struct pt_regs *regs, unsigned int fsr)
 {
 	int ret = 0;
 
@@ -94,7 +95,7 @@ void show_pte(struct mm_struct *mm, unsigned long addr)
 
 		pud = pud_offset(pgd, addr);
 		if (PTRS_PER_PUD != 1)
-			printk(", *pud=%08lx", pud_val(*pud));
+			printk(", *pud=%08llx", (long long)pud_val(*pud));
 
 		if (pud_none(*pud))
 			break;
@@ -134,6 +135,11 @@ void show_pte(struct mm_struct *mm, unsigned long addr)
 { }
 #endif					/* CONFIG_MMU */
 
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+static bool stack_panic = false;
+module_param(stack_panic, bool, S_IRUSR|S_IWUSR);
+#endif /* CONFIG_SNSC_DEBUG_STACK_LIMIT */
+
 /*
  * Oops.  The kernel tried to access some page that wasn't present.
  */
@@ -146,6 +152,34 @@ __do_kernel_fault(struct mm_struct *mm, unsigned long addr, unsigned int fsr,
 	 */
 	if (fixup_exception(regs))
 		return;
+
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+	/*
+	 * Does someone have accessed to the unmapped guard page ?
+	 */
+	if (fault_on_stack(addr)) {
+		static unsigned long last_fault_addr = 0;
+
+		/* Check fault address */
+		if (addr != last_fault_addr) {
+			/* It looks an intermittent fault on the guard page */
+			last_fault_addr = addr;
+			show_regs(regs);
+#ifndef CONFIG_FRAME_POINTER
+			/*
+			 * The show_regs() doesn't print the stack backtracing.
+			 * But, if CONFIG_ARM_UNWIND is enabled,
+			 * the dump_stack() can print the stack backtracing.
+			 */
+			dump_stack();
+#endif
+			if (!stack_panic) {
+			return;
+			}
+		}
+		/* It looks a persistent fault */
+	}
+#endif
 
 	/*
 	 * No handler, we'll have to terminate things with extreme prejudice.
@@ -266,7 +300,9 @@ good_area:
 	return fault;
 
 check_stack:
-	if (vma->vm_flags & VM_GROWSDOWN && !expand_stack(vma, addr))
+	/* Don't allow expansion below FIRST_USER_ADDRESS */
+	if (vma->vm_flags & VM_GROWSDOWN &&
+	    addr >= FIRST_USER_ADDRESS && !expand_stack(vma, addr))
 		goto good_area;
 out:
 	return fault;
@@ -285,11 +321,15 @@ do_page_fault(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
 	tsk = current;
 	mm  = tsk->mm;
 
+	/* Enable interrupts if they were enabled in the parent context. */
+	if (interrupts_enabled(regs))
+		local_irq_enable();
+
 	/*
 	 * If we're in an interrupt or have no user
 	 * context, we must not take the fault..
 	 */
-	if (in_atomic() || !mm)
+	if (!mm || pagefault_disabled())
 		goto no_context;
 
 	/*
@@ -318,11 +358,11 @@ do_page_fault(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
 	fault = __do_page_fault(mm, addr, fsr, tsk);
 	up_read(&mm->mmap_sem);
 
-	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, 0, regs, addr);
+	perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS, 1, regs, addr);
 	if (fault & VM_FAULT_MAJOR)
-		perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS_MAJ, 1, 0, regs, addr);
+		perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS_MAJ, 1, regs, addr);
 	else if (fault & VM_FAULT_MINOR)
-		perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS_MIN, 1, 0, regs, addr);
+		perf_sw_event(PERF_COUNT_SW_PAGE_FAULTS_MIN, 1, regs, addr);
 
 	/*
 	 * Handle the "normal" case first - VM_FAULT_MAJOR / VM_FAULT_MINOR
@@ -401,40 +441,43 @@ static int __kprobes
 do_translation_fault(unsigned long addr, unsigned int fsr,
 		     struct pt_regs *regs)
 {
-	unsigned int index;
-	pgd_t *pgd, *pgd_k;
-	pud_t *pud, *pud_k;
-	pmd_t *pmd, *pmd_k;
 
 	if (addr < TASK_SIZE)
 		return do_page_fault(addr, fsr, regs);
+#if !defined(CONFIG_EJ_SPLIT_PAGETABLE) || TASK_SIZE < CONFIG_PAGE_OFFSET
+	/* should not happen using SPLIT PAGETABLE or it is error*/
+	else {
+		unsigned int index;
+		pgd_t *pgd, *pgd_k;
+		pmd_t *pmd, *pmd_k;
+		pud_t *pud, *pud_k;
 
-	if (user_mode(regs))
-		goto bad_area;
+		if (user_mode(regs))
+			goto bad_area;
 
-	index = pgd_index(addr);
+		index = pgd_index(addr);
 
 	/*
 	 * FIXME: CP15 C1 is write only on ARMv3 architectures.
 	 */
-	pgd = cpu_get_pgd() + index;
-	pgd_k = init_mm.pgd + index;
+		pgd = cpu_get_pgd() + index;
+		pgd_k = init_mm.pgd + index;
 
-	if (pgd_none(*pgd_k))
-		goto bad_area;
-	if (!pgd_present(*pgd))
-		set_pgd(pgd, *pgd_k);
+		if (pgd_none(*pgd_k))
+			goto bad_area;
+		if (!pgd_present(*pgd))
+			set_pgd(pgd, *pgd_k);
 
-	pud = pud_offset(pgd, addr);
-	pud_k = pud_offset(pgd_k, addr);
+		pud = pud_offset(pgd, addr);
+		pud_k = pud_offset(pgd_k, addr);
 
-	if (pud_none(*pud_k))
-		goto bad_area;
-	if (!pud_present(*pud))
-		set_pud(pud, *pud_k);
+		if (pud_none(*pud_k))
+			goto bad_area;
+		if (!pud_present(*pud))
+			set_pud(pud, *pud_k);
 
-	pmd = pmd_offset(pud, addr);
-	pmd_k = pmd_offset(pud_k, addr);
+		pmd = pmd_offset(pud, addr);
+		pmd_k = pmd_offset(pud_k, addr);
 
 	/*
 	 * On ARM one Linux PGD entry contains two hardware entries (see page
@@ -444,14 +487,15 @@ do_translation_fault(unsigned long addr, unsigned int fsr,
 	 * pmd_none() check for the entry really corresponded to address, not
 	 * for the first of pair.
 	 */
-	index = (addr >> SECTION_SHIFT) & 1;
-	if (pmd_none(pmd_k[index]))
-		goto bad_area;
+		index = (addr >> SECTION_SHIFT) & 1;
+		if (pmd_none(pmd_k[index]))
+			goto bad_area;
 
-	copy_pmd(pmd, pmd_k);
-	return 0;
-
+		copy_pmd(pmd, pmd_k);
+		return 0;
+	}
 bad_area:
+#endif
 	do_bad_area(addr, fsr, regs);
 	return 0;
 }
@@ -549,8 +593,13 @@ hook_fault_code(int nr, int (*fn)(unsigned long, unsigned int, struct pt_regs *)
 /*
  * Dispatch a data abort to the relevant handler.
  */
+#ifdef CONFIG_KPROBES
+asmlinkage void __kprobes
+do_DataAbort(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
+#else
 asmlinkage void __exception
 do_DataAbort(unsigned long addr, unsigned int fsr, struct pt_regs *regs)
+#endif
 {
 	const struct fsr_info *inf = fsr_info + fsr_fs(fsr);
 	struct siginfo info;
@@ -617,8 +666,13 @@ hook_ifault_code(int nr, int (*fn)(unsigned long, unsigned int, struct pt_regs *
 	ifsr_info[nr].name = name;
 }
 
+#ifdef CONFIG_KPROBES
+asmlinkage void __kprobes
+do_PrefetchAbort(unsigned long addr, unsigned int ifsr, struct pt_regs *regs)
+#else
 asmlinkage void __exception
 do_PrefetchAbort(unsigned long addr, unsigned int ifsr, struct pt_regs *regs)
+#endif
 {
 	const struct fsr_info *inf = ifsr_info + fsr_fs(ifsr);
 	struct siginfo info;

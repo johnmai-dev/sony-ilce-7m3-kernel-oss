@@ -1,3 +1,4 @@
+/* 2010-01-11: File changed by Sony Corporation */
 /*
  * Copyright 2004-2007 Freescale Semiconductor, Inc. All Rights Reserved.
  */
@@ -54,5 +55,11 @@
  */
 #define CONSISTENT_DMA_SIZE SZ_4M
 #endif /* CONFIG_MX1_VIDEO || CONFIG_VIDEO_MX2_HOSTSUPPORT */
+
+#ifdef CONFIG_SPARSEMEM
+#define SECTION_SIZE_BITS	CONFIG_SNSC_SPARSE_SECTION_SHIFT
+#define MAX_PHYSADDR_BITS	32
+#define MAX_PHYSMEM_BITS	32
+#endif
 
 #endif /* __ASM_ARCH_MXC_MEMORY_H__ */

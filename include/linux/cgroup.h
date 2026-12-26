@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_CGROUP_H
 #define _LINUX_CGROUP_H
 /*
@@ -84,11 +85,15 @@ enum {
 	CSS_REMOVED, /* This CSS is dead */
 };
 
+#ifdef CONFIG_ANDROID
+extern void __css_get(struct cgroup_subsys_state *css, int count);
+#else
 /* Caller must verify that the css is not for root cgroup */
 static inline void __css_get(struct cgroup_subsys_state *css, int count)
 {
 	atomic_add(count, &css->refcnt);
 }
+#endif
 
 /*
  * Call css_get() to hold a reference on the css; it can be used
@@ -143,10 +148,7 @@ static inline void css_put(struct cgroup_subsys_state *css)
 enum {
 	/* Control Group is dead */
 	CGRP_REMOVED,
-	/*
-	 * Control Group has previously had a child cgroup or a task,
-	 * but no longer (only if CGRP_NOTIFY_ON_RELEASE is set)
-	 */
+	/* Control Group has ever had a child cgroup or a task */
 	CGRP_RELEASABLE,
 	/* Control Group requires release notifications to userspace */
 	CGRP_NOTIFY_ON_RELEASE,
@@ -287,6 +289,9 @@ struct css_set {
 
 	/* For RCU-protected deletion */
 	struct rcu_head rcu_head;
+#ifdef CONFIG_ANDROID
+	struct work_struct work;
+#endif
 };
 
 /*
@@ -466,6 +471,9 @@ struct cgroup_subsys {
 						  struct cgroup *cgrp);
 	int (*pre_destroy)(struct cgroup_subsys *ss, struct cgroup *cgrp);
 	void (*destroy)(struct cgroup_subsys *ss, struct cgroup *cgrp);
+#ifdef CONFIG_ANDROID
+	int (*allow_attach)(struct cgroup *cgrp, struct task_struct *tsk);
+#endif
 	int (*can_attach)(struct cgroup_subsys *ss, struct cgroup *cgrp,
 			  struct task_struct *tsk);
 	int (*can_attach_task)(struct cgroup *cgrp, struct task_struct *tsk);

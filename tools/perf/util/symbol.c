@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>

@@ -1,3 +1,4 @@
+/* 2012-03-14: File changed by Sony Corporation */
 /*
     NetWinder Floating Point Emulator
     (c) Rebel.com, 1998-1999
@@ -29,7 +30,7 @@
  * stack+task struct.  Use the same method as 'current' uses to
  * reach them.
  */
-#define GET_USERREG() ((struct pt_regs *)(THREAD_START_SP + (unsigned long)current_thread_info()) - 1)
+#define GET_USERREG() ((struct pt_regs *)(calc_start_sp(current_stack_page()) + (unsigned long)current_stack_page()) - 1)
 
 #include <linux/thread_info.h>
 

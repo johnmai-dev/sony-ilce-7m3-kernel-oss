@@ -1,3 +1,4 @@
+/* 2011-11-05: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mach-clps711x/fortunet.c
  *
@@ -39,6 +40,7 @@ struct meminfo memmap = {
 		{
 			.start	= 0xC0000000,
 			.size	= 0x01000000,
+			.node	= 0
 		},
 	},
 };

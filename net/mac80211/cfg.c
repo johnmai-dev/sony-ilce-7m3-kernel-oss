@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * mac80211 configuration hooks for cfg80211
  *

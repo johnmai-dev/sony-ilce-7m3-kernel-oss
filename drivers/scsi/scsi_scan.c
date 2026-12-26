@@ -47,6 +47,10 @@
 #include "scsi_priv.h"
 #include "scsi_logging.h"
 
+#if (defined(CONFIG_SCSI_SONY_EXT))
+#include <scsi/scsi_sony_ext.h>
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
 #define ALLOC_FAILURE_MSG	KERN_ERR "%s: Allocation failure during" \
 	" SCSI scanning, some SCSI devices might not be configured\n"
 
@@ -558,7 +562,9 @@ static int scsi_probe_lun(struct scsi_device *sdev, unsigned char *inq_result,
 	int response_len = 0;
 	int pass, count, result;
 	struct scsi_sense_hdr sshdr;
-
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	int				error_inquiry_reported=0;
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 	*bflags = 0;
 
 	/* Perform up to 3 passes.  The first pass uses a conservative
@@ -593,6 +599,36 @@ static int scsi_probe_lun(struct scsi_device *sdev, unsigned char *inq_result,
 				result ? "failed" : "successful", result));
 
 		if (result) {
+#if (defined(CONFIG_SCSI_SONY_EXT))
+			{	struct Scsi_Host	*shost;
+				if (!error_inquiry_reported) {
+					/* Report 1st. */
+					error_inquiry_reported=1;
+					if (host_byte(result)==DID_ABORT) {
+						/* Target is present, request is aborted(timeout). */
+						shost=sdev->host;
+						if (shost) {
+							/* Host is known. */
+							scsi_sony_ext_event_error_inquiry
+								(shost->host_no,
+								 sdev->channel,
+								 sdev->id,
+								 sdev->lun
+								);
+						} else {
+							/* Host is unknown or lost. */
+							/* May happen? */
+							scsi_sony_ext_event_error_inquiry
+								(SCSI_SONY_EXT_HOST_UNKNOWN
+								,SCSI_SONY_EXT_HOST_UNKNOWN
+								,SCSI_SONY_EXT_HOST_UNKNOWN
+								,SCSI_SONY_EXT_HOST_UNKNOWN
+								);
+						}
+					}
+				}
+			}
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 			/*
 			 * not-ready to ready transition [asc/ascq=0x28/0x0]
 			 * or power-on, reset [asc/ascq=0x29/0x0], continue.
@@ -672,9 +708,40 @@ static int scsi_probe_lun(struct scsi_device *sdev, unsigned char *inq_result,
 
 	/* If the last transfer attempt got an error, assume the
 	 * peripheral doesn't exist or is dead. */
-	if (result)
+	if (result) {
+#if (defined(CONFIG_SCSI_SONY_EXT))
+		{	struct Scsi_Host	*shost;
+			if (!error_inquiry_reported) {
+				/* Report 1st. */
+				error_inquiry_reported=1;
+				if (host_byte(result)!=DID_BAD_TARGET) {
+					/* Target is present, but no response or invalid response. */
+					shost=sdev->host;
+					if (shost) {
+						/* Host is known. */
+						scsi_sony_ext_event_error_inquiry
+							(shost->host_no,
+							 sdev->channel,
+							 sdev->id,
+							 sdev->lun
+							);
+					} else {
+						/* Host is unknown or lost. */
+						/* May happen? */
+						scsi_sony_ext_event_error_inquiry
+							(SCSI_SONY_EXT_HOST_UNKNOWN
+							,SCSI_SONY_EXT_HOST_UNKNOWN
+							,SCSI_SONY_EXT_HOST_UNKNOWN
+							,SCSI_SONY_EXT_HOST_UNKNOWN
+							);
+					}
+				}
+			}
+		}
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 		return -EIO;
-
+	}
+	
 	/* Don't report any more data than the device says is valid */
 	sdev->inquiry_len = min(try_inquiry_len, response_len);
 
@@ -775,6 +842,16 @@ static int scsi_add_lun(struct scsi_device *sdev, unsigned char *inq_result,
 	sdev->vendor = (char *) (sdev->inquiry + 8);
 	sdev->model = (char *) (sdev->inquiry + 16);
 	sdev->rev = (char *) (sdev->inquiry + 32);
+
+	if (strncmp(sdev->vendor, "ATA     ", 8) == 0) {
+		/*
+		 * sata emulation layer device.  This is a hack to work around
+		 * the SATL power management specifications which state that
+		 * when the SATL detects the device has gone into standby
+		 * mode, it shall respond with NOT READY.
+		 */
+		sdev->allow_restart = 1;
+	}
 
 	if (*bflags & BLIST_ISROM) {
 		sdev->type = TYPE_ROM;
@@ -1710,6 +1787,9 @@ static void scsi_sysfs_add_devices(struct Scsi_Host *shost)
 {
 	struct scsi_device *sdev;
 	shost_for_each_device(sdev, shost) {
+		/* target removed before the device could be added */
+		if (sdev->sdev_state == SDEV_DEL)
+			continue;
 		if (!scsi_host_scan_allowed(shost) ||
 		    scsi_sysfs_add_sdev(sdev) != 0)
 			__scsi_remove_device(sdev);
@@ -1853,7 +1933,14 @@ void scsi_scan_host(struct Scsi_Host *shost)
 {
 	struct task_struct *p;
 	struct async_scan_data *data;
-
+	
+#if (defined(CONFIG_SCSI_SONY_EXT_SD))
+	/* Inform max LUN value */
+	SCSI_LOG_SCAN_BUS(3, printk(KERN_INFO "scsi scan: max lun:%d, max id:%d\n", 
+				shost->max_lun, shost->max_id));
+	scsi_sony_ext_event_max_lun(shost->max_lun);
+#endif /* (defined(CONFIG_SCSI_SONY_EXT_SD)) */
+	
 	if (strncmp(scsi_scan_type, "none", 4) == 0)
 		return;
 	if (scsi_autopm_get_host(shost) < 0)

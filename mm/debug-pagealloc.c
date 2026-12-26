@@ -1,3 +1,4 @@
+/* 2013-08-06: File changed by Sony Corporation */
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/page-debug-flags.h>
@@ -57,7 +58,8 @@ static bool single_bit_flip(unsigned char a, unsigned char b)
 	return error && !(error & (error - 1));
 }
 
-static void check_poison_mem(unsigned char *mem, size_t bytes)
+static void check_poison_mem(unsigned char *mem, size_t bytes,
+			     struct page *page)
 {
 	unsigned char *start;
 	unsigned char *end;
@@ -77,13 +79,21 @@ static void check_poison_mem(unsigned char *mem, size_t bytes)
 	if (!printk_ratelimit())
 		return;
 	else if (start == end && single_bit_flip(*start, PAGE_POISON))
-		printk(KERN_ERR "pagealloc: single bit error\n");
+		printk(KERN_ERR "pagealloc: single bit error"
+		                " (poison=0x%x)\n", PAGE_POISON);
 	else
-		printk(KERN_ERR "pagealloc: memory corruption\n");
+		printk(KERN_ERR "pagealloc: memory corruption"
+		                " (poison=0x%x)\n", PAGE_POISON);
 
 	print_hex_dump(KERN_ERR, "", DUMP_PREFIX_ADDRESS, 16, 1, start,
 			end - start + 1, 1);
 	dump_stack();
+
+	dump_page_event(page);
+
+#ifdef CONFIG_SNSC_PAGE_POISONING_PANIC_ON_CORRUPTION
+	panic("Memory corruption detected");
+#endif
 }
 
 static void unpoison_highpage(struct page *page)
@@ -104,7 +114,7 @@ static void unpoison_page(struct page *page)
 	if (page_poison(page)) {
 		void *addr = page_address(page);
 
-		check_poison_mem(addr, PAGE_SIZE);
+		check_poison_mem(addr, PAGE_SIZE, page);
 		clear_page_poison(page);
 	}
 }

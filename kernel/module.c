@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
    Copyright (C) 2002 Richard Henderson
    Copyright (C) 2001 Rusty Russell, 2002, 2010 Rusty Russell IBM.
@@ -57,10 +58,15 @@
 #include <linux/kmemleak.h>
 #include <linux/jump_label.h>
 #include <linux/pfn.h>
+#include <trace/kernel.h>
 #include <linux/bsearch.h>
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/module.h>
+
+#ifdef CONFIG_KMC_MODULE_DEBUG
+#include <linux/kmc.h>
+#endif
 
 #if 0
 #define DEBUGP printk
@@ -100,7 +106,9 @@
  * 1) List of modules (also safely readable with preempt_disable),
  * 2) module_use links,
  * 3) module_addr_min/module_addr_max.
- * (delete uses stop_machine/add uses RCU list operations). */
+ * (delete uses stop_machine/add uses RCU list operations).
+ * Sorted by ascending list node address.
+ */
 DEFINE_MUTEX(module_mutex);
 EXPORT_SYMBOL_GPL(module_mutex);
 static LIST_HEAD(modules);
@@ -120,6 +128,9 @@ static BLOCKING_NOTIFIER_HEAD(module_notify_list);
 /* Bounds of module allocation, for speeding __module_address.
  * Protected by module_mutex. */
 static unsigned long module_addr_min = -1UL, module_addr_max = 0;
+
+DEFINE_TRACE(kernel_module_load);
+DEFINE_TRACE(kernel_module_free);
 
 int register_module_notifier(struct notifier_block * nb)
 {
@@ -835,6 +846,9 @@ SYSCALL_DEFINE2(delete_module, const char __user *, name_user,
 	/* Final destruction now no one is using it. */
 	if (mod->exit != NULL)
 		mod->exit();
+#ifdef CONFIG_KMC_MODULE_DEBUG
+	__kmc_mod_exit__(mod);
+#endif
 	blocking_notifier_call_chain(&module_notify_list,
 				     MODULE_STATE_GOING, mod);
 	async_synchronize_full();
@@ -1045,6 +1059,11 @@ static int check_version(Elf_Shdr *sechdrs,
 		goto bad_version;
 	}
 
+#ifdef CONFIG_SNSC_ALLOW_PARTIALLY_MISSING_MODULE_VERSIONS
+	if (!try_to_force_load(mod, symname))
+		return 1;
+#endif
+
 	printk(KERN_WARNING "%s: no symbol version for %s\n",
 	       mod->name, symname);
 	return 0;
@@ -1101,7 +1120,8 @@ static inline int check_modstruct_version(Elf_Shdr *sechdrs,
 static inline int same_magic(const char *amagic, const char *bmagic,
 			     bool has_crcs)
 {
-	return strcmp(amagic, bmagic) == 0;
+	return strncmp(amagic, bmagic,
+		       CONFIG_SNSC_MODULE_VERMAGIC_LENGTH) == 0;
 }
 #endif /* CONFIG_MODVERSIONS */
 
@@ -1700,6 +1720,7 @@ static void unset_module_init_ro_nx(struct module *mod) { }
 /* Free a module, remove from lists, etc. */
 static void free_module(struct module *mod)
 {
+	trace_kernel_module_free(mod);
 	trace_module_free(mod);
 
 	/* Delete from various lists */
@@ -1759,7 +1780,7 @@ EXPORT_SYMBOL_GPL(__symbol_get);
  *
  * You must hold the module_mutex.
  */
-static int verify_export_symbols(struct module *mod)
+static int __maybe_unused verify_export_symbols(struct module *mod)
 {
 	unsigned int i;
 	struct module *owner;
@@ -2229,11 +2250,13 @@ static void dynamic_debug_setup(struct _ddebug *debug, unsigned int num)
 #endif
 }
 
+#ifndef CONFIG_SNSC_SKIP_VERIFY_EXPORT_SYMBOLS
 static void dynamic_debug_remove(struct _ddebug *debug)
 {
 	if (debug)
 		ddebug_remove_module(debug->modname);
 }
+#endif
 
 static void *module_alloc_update_bounds(unsigned long size)
 {
@@ -2293,6 +2316,14 @@ static int copy_and_check(struct load_info *info,
 	if ((hdr = vmalloc(len)) == NULL)
 		return -ENOMEM;
 
+	migrate_disable();
+
+	/*
+	 * Make sure the module text or data access never generates any page
+	 * fault.
+	 */
+	vmalloc_sync_all();
+
 	if (copy_from_user(hdr, umod, len) != 0) {
 		err = -EFAULT;
 		goto free_hdr;
@@ -2319,6 +2350,7 @@ static int copy_and_check(struct load_info *info,
 
 free_hdr:
 	vfree(hdr);
+	migrate_enable();
 	return err;
 }
 
@@ -2476,10 +2508,14 @@ static void find_module_sections(struct module *mod, struct load_info *info)
 	mod->unused_gpl_crcs = section_addr(info, "__kcrctab_unused_gpl");
 #endif
 #ifdef CONFIG_CONSTRUCTORS
-	mod->ctors = section_objs(info, ".ctors",
+	mod->ctors = section_objs(info, CONFIG_GCOV_CTORS,
 				  sizeof(*mod->ctors), &mod->num_ctors);
 #endif
 
+#ifdef CONFIG_MARKERS
+	mod->markers = section_objs(info, "__markers",
+				    sizeof(*mod->markers), &mod->num_markers);
+#endif
 #ifdef CONFIG_TRACEPOINTS
 	mod->tracepoints_ptrs = section_objs(info, "__tracepoints_ptrs",
 					     sizeof(*mod->tracepoints_ptrs),
@@ -2584,6 +2620,9 @@ static int move_module(struct module *mod, struct load_info *info)
 			memcpy(dest, (void *)shdr->sh_addr, shdr->sh_size);
 		/* Update sh_addr to point to copy in image. */
 		shdr->sh_addr = (unsigned long)dest;
+#ifdef CONFIG_KMC_MODULE_DEBUG
+		__kmc_chk_mod_sec__(mod, info->secstrings + shdr->sh_name, dest);
+#endif
 		DEBUGP("\t0x%lx %s\n",
 		       shdr->sh_addr, info->secstrings + shdr->sh_name);
 	}
@@ -2603,6 +2642,10 @@ static int check_module_license_and_versions(struct module *mod)
 
 	/* driverloader was caught wrongly pretending to be under GPL */
 	if (strcmp(mod->name, "driverloader") == 0)
+		add_taint_module(mod, TAINT_PROPRIETARY_MODULE);
+
+	/* lve claims to be GPL but upstream won't provide source */
+	if (strcmp(mod->name, "lve") == 0)
 		add_taint_module(mod, TAINT_PROPRIETARY_MODULE);
 
 #ifdef CONFIG_MODVERSIONS
@@ -2696,6 +2739,11 @@ static struct module *layout_and_allocate(struct load_info *info)
 	/* Module has been copied to its final place now: return it. */
 	mod = (void *)info->sechdrs[info->index.mod].sh_addr;
 	kmemleak_load_module(mod, info);
+
+#ifdef CONFIG_KMC_MODULE_DEBUG
+	__kmc_set_mod_sec(mod);
+#endif
+
 	return mod;
 
 free_strmap:
@@ -2738,7 +2786,7 @@ static struct module *load_module(void __user *umod,
 				  const char __user *uargs)
 {
 	struct load_info info = { NULL, };
-	struct module *mod;
+	struct module *mod, *iter;
 	long err;
 
 	DEBUGP("load_module: umod=%p, len=%lu, uargs=%p\n",
@@ -2814,13 +2862,31 @@ static struct module *load_module(void __user *umod,
 	if (!mod->taints || mod->taints == (1U<<TAINT_CRAP))
 		dynamic_debug_setup(info.debug, info.num_debug);
 
+#ifndef CONFIG_SNSC_SKIP_VERIFY_EXPORT_SYMBOLS
 	/* Find duplicate symbols */
 	err = verify_export_symbols(mod);
 	if (err < 0)
 		goto ddebug;
+#endif
 
 	module_bug_finalize(info.hdr, info.sechdrs, mod);
+	/*
+	 * We sort the modules by struct module pointer address to permit
+	 * correct iteration over modules of, at least, kallsyms for preemptible
+	 * operations, such as read(). Sorting by struct module pointer address
+	 * is equivalent to sort by list node address.
+	 */
+	list_for_each_entry_reverse(iter, &modules, list) {
+		BUG_ON(iter == mod);	/* Should never be in the list twice */
+		if (iter < mod) {
+			/* We belong to the location right after iter. */
+			list_add_rcu(&mod->list, &iter->list);
+			goto module_added;
+		}
+	}
+	/* We should be added at the head of the list */
 	list_add_rcu(&mod->list, &modules);
+module_added:
 	mutex_unlock(&module_mutex);
 
 	/* Module is ready to execute: parsing args may do that. */
@@ -2838,7 +2904,9 @@ static struct module *load_module(void __user *umod,
 	free_copy(&info);
 
 	/* Done! */
+	trace_kernel_module_load(mod);
 	trace_module_load(mod);
+	migrate_enable();
 	return mod;
 
  unlink:
@@ -2847,9 +2915,11 @@ static struct module *load_module(void __user *umod,
 	list_del_rcu(&mod->list);
 	module_bug_cleanup(mod);
 
+#ifndef CONFIG_SNSC_SKIP_VERIFY_EXPORT_SYMBOLS
  ddebug:
 	if (!mod->taints || mod->taints == (1U<<TAINT_CRAP))
 		dynamic_debug_remove(info.debug);
+#endif
  unlock:
 	mutex_unlock(&module_mutex);
 	synchronize_sched();
@@ -2864,6 +2934,7 @@ static struct module *load_module(void __user *umod,
 	module_deallocate(mod, &info);
  free_copy:
 	free_copy(&info);
+	migrate_enable();
 	return ERR_PTR(err);
 }
 
@@ -2912,7 +2983,15 @@ SYSCALL_DEFINE3(init_module, void __user *, umod,
 	do_mod_ctors(mod);
 	/* Start the module */
 	if (mod->init != NULL)
+#ifdef CONFIG_KMC_MODULE_DEBUG
+	{
+		__kmc_mod_init_brfore__(mod);
+#endif
 		ret = do_one_initcall(mod->init);
+#ifdef CONFIG_KMC_MODULE_DEBUG
+		__kmc_mod_init_after__(mod, ret);
+	}
+#endif
 	if (ret < 0) {
 		/* Init routine failed: abort.  Try to protect us from
                    buggy refcounters. */
@@ -2969,6 +3048,8 @@ static inline int within(unsigned long addr, void *start, unsigned long size)
 }
 
 #ifdef CONFIG_KALLSYMS
+#include <linux/hardirq.h>
+
 /*
  * This ignores the intensely annoying "mapping symbols" found
  * in ARM ELF files: $a, $t and $d.
@@ -3034,7 +3115,12 @@ const char *module_address_lookup(unsigned long addr,
 	struct module *mod;
 	const char *ret = NULL;
 
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_lock(&module_mutex);
+#else
 	preempt_disable();
+#endif
 	list_for_each_entry_rcu(mod, &modules, list) {
 		if (within_module_init(addr, mod) ||
 		    within_module_core(addr, mod)) {
@@ -3049,7 +3135,12 @@ const char *module_address_lookup(unsigned long addr,
 		strncpy(namebuf, ret, KSYM_NAME_LEN - 1);
 		ret = namebuf;
 	}
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_unlock(&module_mutex);
+#else
 	preempt_enable();
+#endif
 	return ret;
 }
 
@@ -3057,7 +3148,13 @@ int lookup_module_symbol_name(unsigned long addr, char *symname)
 {
 	struct module *mod;
 
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_lock(&module_mutex);
+
+#else
 	preempt_disable();
+#endif
 	list_for_each_entry_rcu(mod, &modules, list) {
 		if (within_module_init(addr, mod) ||
 		    within_module_core(addr, mod)) {
@@ -3067,12 +3164,24 @@ int lookup_module_symbol_name(unsigned long addr, char *symname)
 			if (!sym)
 				goto out;
 			strlcpy(symname, sym, KSYM_NAME_LEN);
+
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+			if (!in_atomic())
+				mutex_unlock(&module_mutex);
+#else
 			preempt_enable();
+#endif
+
 			return 0;
 		}
 	}
 out:
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_unlock(&module_mutex);
+#else
 	preempt_enable();
+#endif
 	return -ERANGE;
 }
 
@@ -3081,7 +3190,12 @@ int lookup_module_symbol_attrs(unsigned long addr, unsigned long *size,
 {
 	struct module *mod;
 
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_lock(&module_mutex);
+#else
 	preempt_disable();
+#endif
 	list_for_each_entry_rcu(mod, &modules, list) {
 		if (within_module_init(addr, mod) ||
 		    within_module_core(addr, mod)) {
@@ -3094,12 +3208,24 @@ int lookup_module_symbol_attrs(unsigned long addr, unsigned long *size,
 				strlcpy(modname, mod->name, MODULE_NAME_LEN);
 			if (name)
 				strlcpy(name, sym, KSYM_NAME_LEN);
+
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+			if (!in_atomic())
+				mutex_unlock(&module_mutex);
+#else
 			preempt_enable();
+#endif
+
 			return 0;
 		}
 	}
 out:
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_unlock(&module_mutex);
+#else
 	preempt_enable();
+#endif
 	return -ERANGE;
 }
 
@@ -3108,7 +3234,12 @@ int module_get_kallsym(unsigned int symnum, unsigned long *value, char *type,
 {
 	struct module *mod;
 
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_lock(&module_mutex);
+#else
 	preempt_disable();
+#endif
 	list_for_each_entry_rcu(mod, &modules, list) {
 		if (symnum < mod->num_symtab) {
 			*value = mod->symtab[symnum].st_value;
@@ -3117,12 +3248,26 @@ int module_get_kallsym(unsigned int symnum, unsigned long *value, char *type,
 				KSYM_NAME_LEN);
 			strlcpy(module_name, mod->name, MODULE_NAME_LEN);
 			*exported = is_exported(name, *value, mod);
+
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+			if (!in_atomic())
+				mutex_unlock(&module_mutex);
+#else
 			preempt_enable();
+#endif
+
 			return 0;
 		}
 		symnum -= mod->num_symtab;
 	}
+
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_unlock(&module_mutex);
+#else
 	preempt_enable();
+#endif
+
 	return -ERANGE;
 }
 
@@ -3145,7 +3290,12 @@ unsigned long module_kallsyms_lookup_name(const char *name)
 	unsigned long ret = 0;
 
 	/* Don't lock: we're in enough trouble already. */
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_lock(&module_mutex);
+#else
 	preempt_disable();
+#endif
 	if ((colon = strchr(name, ':')) != NULL) {
 		*colon = '\0';
 		if ((mod = find_module(name)) != NULL)
@@ -3156,7 +3306,14 @@ unsigned long module_kallsyms_lookup_name(const char *name)
 			if ((ret = mod_find_symname(mod, name)) != 0)
 				break;
 	}
+
+#ifdef CONFIG_EJ_MODULE_ENABLE_PREEMPT
+	if (!in_atomic())
+		mutex_unlock(&module_mutex);
+#else
 	preempt_enable();
+#endif
+
 	return ret;
 }
 
@@ -3218,12 +3375,12 @@ static char *module_flags(struct module *mod, char *buf)
 static void *m_start(struct seq_file *m, loff_t *pos)
 {
 	mutex_lock(&module_mutex);
-	return seq_list_start(&modules, *pos);
+	return seq_sorted_list_start(&modules, pos);
 }
 
 static void *m_next(struct seq_file *m, void *p, loff_t *pos)
 {
-	return seq_list_next(p, &modules, pos);
+	return seq_sorted_list_next(p, &modules, pos);
 }
 
 static void m_stop(struct seq_file *m, void *p)
@@ -3287,6 +3444,27 @@ static int __init proc_modules_init(void)
 }
 module_init(proc_modules_init);
 #endif
+
+void list_modules(void *call_data)
+{
+	/* Enumerate loaded modules */
+	struct list_head	*i;
+	struct module		*mod;
+	unsigned long refcount = 0;
+
+	mutex_lock(&module_mutex);
+	list_for_each(i, &modules) {
+		mod = list_entry(i, struct module, list);
+#ifdef CONFIG_MODULE_UNLOAD
+		refcount = module_refcount(mod);
+#endif
+		__trace_mark(0, module_state, list_module, call_data,
+				"name %s state %d refcount %lu",
+				mod->name, mod->state, refcount);
+	}
+	mutex_unlock(&module_mutex);
+}
+EXPORT_SYMBOL_GPL(list_modules);
 
 /* Given an address, look for it in the module exception tables. */
 const struct exception_table_entry *search_module_extables(unsigned long addr)
@@ -3391,6 +3569,34 @@ struct module *__module_text_address(unsigned long addr)
 }
 EXPORT_SYMBOL_GPL(__module_text_address);
 
+#ifdef CONFIG_SNSC_SSBOOT
+struct module *module_text_pfn(unsigned long pfn)
+{
+	struct module *mod;
+	struct page *page;
+	unsigned long start, end, addr;
+
+	preempt_disable();
+	list_for_each_entry(mod, &modules, list) {
+		start = (unsigned long)mod->module_core;
+		if (start < VMALLOC_START || start > VMALLOC_END) {
+			continue;
+		}
+		end = start + mod->core_text_size;
+		for (addr = start; addr < end; addr += PAGE_SIZE) {
+			page = vmalloc_to_page((void *)addr);
+			if (page && (pfn == page_to_pfn(page))) {
+				preempt_enable();
+				return mod;
+			}
+		}
+	}
+	preempt_enable();
+
+	return NULL;
+}
+#endif
+
 /* Don't grab lock, we're oopsing. */
 void print_modules(void)
 {
@@ -3415,10 +3621,57 @@ void module_layout(struct module *mod,
 		   struct modversion_info *ver,
 		   struct kernel_param *kp,
 		   struct kernel_symbol *ks,
+		   struct marker *marker,
 		   struct tracepoint * const *tp)
 {
 }
 EXPORT_SYMBOL(module_layout);
+#endif
+
+#ifdef CONFIG_MARKERS
+void module_update_markers(void)
+{
+	struct module *mod;
+
+	mutex_lock(&module_mutex);
+	list_for_each_entry(mod, &modules, list)
+		if (!(mod->taints & TAINT_FORCED_MODULE))
+			marker_update_probe_range(mod->markers,
+				mod->markers + mod->num_markers);
+	mutex_unlock(&module_mutex);
+}
+
+/*
+ * Returns 0 if current not found.
+ * Returns 1 if current found.
+ */
+int module_get_iter_markers(struct marker_iter *iter)
+{
+	struct module *iter_mod;
+	int found = 0;
+
+	mutex_lock(&module_mutex);
+	list_for_each_entry(iter_mod, &modules, list) {
+		if (!(iter_mod->taints & TAINT_FORCED_MODULE)) {
+			/*
+			 * Sorted module list
+			 */
+			if (iter_mod < iter->module)
+				continue;
+			else if (iter_mod > iter->module)
+				iter->marker = NULL;
+			found = marker_get_iter_range(&iter->marker,
+				iter_mod->markers,
+				iter_mod->markers + iter_mod->num_markers);
+			if (found) {
+				iter->module = iter_mod;
+				break;
+			}
+		}
+	}
+	mutex_unlock(&module_mutex);
+	return found;
+}
 #endif
 
 #ifdef CONFIG_TRACEPOINTS

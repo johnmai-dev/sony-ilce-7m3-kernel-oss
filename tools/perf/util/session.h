@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef __PERF_SESSION_H
 #define __PERF_SESSION_H
 

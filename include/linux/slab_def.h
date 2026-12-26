@@ -14,6 +14,7 @@
 #include <asm/page.h>		/* kmalloc_sizes.h needs PAGE_SIZE */
 #include <asm/cache.h>		/* kmalloc_sizes.h needs L1_CACHE_BYTES */
 #include <linux/compiler.h>
+#include <linux/trace_kmalloc.h>
 
 #include <trace/events/kmem.h>
 
@@ -182,6 +183,9 @@ found:
 
 		ret = kmem_cache_alloc_trace(size, cachep, flags);
 
+#ifdef CONFIG_KMALLOC_SIMPLE_TRACE
+		kmalloc_add_trace(ret, size, flags);
+#endif
 		return ret;
 	}
 	return __kmalloc(size, flags);

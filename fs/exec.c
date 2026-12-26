@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/fs/exec.c
  *
@@ -55,14 +56,34 @@
 #include <linux/pipe_fs_i.h>
 #include <linux/oom.h>
 #include <linux/compat.h>
+#include <trace/fs.h>
+#include <linux/migrate_trace_lite.h>
+#ifdef CONFIG_EXCEPTION_MONITOR
+#include <linux/exception_monitor.h>
+#endif
+
+#ifdef CONFIG_UNIPAGE
+#include <linux/ksm.h>
+#endif
 
 #include <asm/uaccess.h>
 #include <asm/mmu_context.h>
 #include <asm/tlb.h>
 #include "internal.h"
 
+#if defined(CONFIG_KMC_EVENTTRACKER_SUPPORT) || defined(CONFIG_KMC_NO_USER_PATCH)
+#include <linux/kmc.h>
+#endif
+
+#include <linux/coredump.h>
+
 int core_uses_pid;
+#ifdef CONFIG_EJ
+char core_pattern[CORENAME_MAX_SIZE] = "";
+#else
 char core_pattern[CORENAME_MAX_SIZE] = "core";
+#endif
+module_param_string(core, core_pattern, CORENAME_MAX_SIZE, S_IRUSR|S_IWUSR);
 unsigned int core_pipe_limit;
 int suid_dumpable = 0;
 
@@ -76,6 +97,11 @@ static atomic_t call_count = ATOMIC_INIT(1);
 
 static LIST_HEAD(formats);
 static DEFINE_RWLOCK(binfmt_lock);
+
+/*
+ * Also used in compat.c.
+ */
+DEFINE_TRACE(fs_exec);
 
 int __register_binfmt(struct linux_binfmt * fmt, int insert)
 {
@@ -112,6 +138,8 @@ static inline void put_binfmt(struct linux_binfmt * fmt)
  */
 SYSCALL_DEFINE1(uselib, const char __user *, library)
 {
+#if defined(CONFIG_BINFMT_AOUT) || defined(CONFIG_BINFMT_AOUT_MODULE) \
+				|| defined(CONFIG_BINFMT_ELF_AOUT)
 	struct file *file;
 	char *tmp = getname(library);
 	int error = PTR_ERR(tmp);
@@ -163,6 +191,9 @@ exit:
 	fput(file);
 out:
   	return error;
+#else
+       return -ENOSYS;
+#endif
 }
 
 #ifdef CONFIG_MMU
@@ -652,6 +683,10 @@ static int shift_arg_pages(struct vm_area_struct *vma, unsigned long shift)
 	return 0;
 }
 
+#ifdef CONFIG_SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+extern struct rw_semaphore memplug_migration_sem;
+#endif
+
 /*
  * Finalizes the stack vm_area_struct. The flags and permissions are updated,
  * the stack is optionally relocated, and some extra space is added.
@@ -727,7 +762,40 @@ int setup_arg_pages(struct linux_binprm *bprm,
 
 	/* Move stack pages down in memory. */
 	if (stack_shift) {
+#ifdef CONFIG_SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+		/*
+		 * Protect against page migration in memory hot-remove.
+		 * down_read() is used here to allow multiple process entering
+		 * this critial region.
+		 *
+		 * Page migration needs a integrate set of (vma, pgd, pud,
+		 * pmd) to calculate correct pte pointing the
+		 * the page. See page_check_address() and
+		 * remove_migration_pte().
+		 *
+		 * When a newly created process is shifting its
+		 * stack by calling shift_arg_pages(), vma and page
+		 * table are modified separately, by vma_adjust()
+		 * and move_page_tables(). If page migration
+		 * happens between these 2 functions, the
+		 * integration can not be assured.
+		 *
+		 * We need this semaphore to keep the integration.
+		 *
+		 * TODO:
+		 *
+		 *   Optimization can be done by shrinking the
+		 *   critical region.
+		 */
+		down_read(&memplug_migration_sem);
+#endif
+
 		ret = shift_arg_pages(vma, stack_shift);
+
+#ifdef CONFIG_SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+		up_read(&memplug_migration_sem);
+#endif
+
 		if (ret)
 			goto out_unlock;
 	}
@@ -844,6 +912,11 @@ static int exec_mmap(struct mm_struct *mm)
 		}
 	}
 	task_lock(tsk);
+#ifdef __ARCH_WANT_INTERRUPTS_ON_CTXSW
+	preempt_disable();
+#else
+	local_irq_disable_rt();
+#endif
 	active_mm = tsk->active_mm;
 	tsk->mm = mm;
 	tsk->active_mm = mm;
@@ -852,6 +925,11 @@ static int exec_mmap(struct mm_struct *mm)
 		atomic_dec(&old_mm->oom_disable_count);
 		atomic_inc(&tsk->mm->oom_disable_count);
 	}
+#ifdef __ARCH_WANT_INTERRUPTS_ON_CTXSW
+	preempt_enable();
+#else
+	local_irq_enable_rt();
+#endif
 	task_unlock(tsk);
 	arch_pick_mmap_layout(mm);
 	if (old_mm) {
@@ -1066,6 +1144,7 @@ void set_task_comm(struct task_struct *tsk, char *buf)
 	wmb();
 	strlcpy(tsk->comm, buf, sizeof(tsk->comm));
 	task_unlock(tsk);
+	mt_set_task_comm(tsk);
 	perf_event_comm(tsk);
 }
 
@@ -1192,8 +1271,23 @@ void free_bprm(struct linux_binprm *bprm)
 		mutex_unlock(&current->signal->cred_guard_mutex);
 		abort_creds(bprm->cred);
 	}
+	/* If a binfmt changed the interp, free it. */
+	if (bprm->interp != bprm->filename)
+		kfree(bprm->interp);
 	kfree(bprm);
 }
+
+int bprm_change_interp(char *interp, struct linux_binprm *bprm)
+{
+	/* If a binfmt changed the interp, free it first. */
+	if (bprm->interp != bprm->filename)
+		kfree(bprm->interp);
+	bprm->interp = kstrdup(interp, GFP_KERNEL);
+	if (!bprm->interp)
+		return -ENOMEM;
+	return 0;
+}
+EXPORT_SYMBOL(bprm_change_interp);
 
 /*
  * install the new credentials for this executable
@@ -1228,7 +1322,7 @@ int check_unsafe_exec(struct linux_binprm *bprm)
 	bprm->unsafe = tracehook_unsafe_exec(p);
 
 	n_fs = 1;
-	spin_lock(&p->fs->lock);
+	seq_spin_lock(&p->fs->lock);
 	rcu_read_lock();
 	for (t = next_thread(p); t != p; t = next_thread(t)) {
 		if (t->fs == p->fs)
@@ -1245,9 +1339,48 @@ int check_unsafe_exec(struct linux_binprm *bprm)
 			res = 1;
 		}
 	}
-	spin_unlock(&p->fs->lock);
+	seq_spin_unlock(&p->fs->lock);
 
 	return res;
+}
+
+static void bprm_fill_uid(struct linux_binprm *bprm)
+{
+	struct inode *inode;
+	unsigned int mode;
+	uid_t uid;
+	gid_t gid;
+
+	/* clear any previous set[ug]id data from a previous binary */
+	bprm->cred->euid = current_euid();
+	bprm->cred->egid = current_egid();
+
+	if (bprm->file->f_path.mnt->mnt_flags & MNT_NOSUID)
+		return;
+
+	inode = bprm->file->f_path.dentry->d_inode;
+	mode = ACCESS_ONCE(inode->i_mode);
+	if (!(mode & (S_ISUID|S_ISGID)))
+		return;
+
+	/* Be careful if suid/sgid is set */
+	mutex_lock(&inode->i_mutex);
+
+	/* reload atomically mode/uid/gid now that lock held */
+	mode = inode->i_mode;
+	uid = inode->i_uid;
+	gid = inode->i_gid;
+	mutex_unlock(&inode->i_mutex);
+
+	if (mode & S_ISUID) {
+		bprm->per_clear |= PER_CLEAR_ON_SETID;
+		bprm->cred->euid = uid;
+	}
+
+	if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP)) {
+		bprm->per_clear |= PER_CLEAR_ON_SETID;
+		bprm->cred->egid = gid;
+	}
 }
 
 /* 
@@ -1258,36 +1391,12 @@ int check_unsafe_exec(struct linux_binprm *bprm)
  */
 int prepare_binprm(struct linux_binprm *bprm)
 {
-	umode_t mode;
-	struct inode * inode = bprm->file->f_path.dentry->d_inode;
 	int retval;
 
-	mode = inode->i_mode;
 	if (bprm->file->f_op == NULL)
 		return -EACCES;
 
-	/* clear any previous set[ug]id data from a previous binary */
-	bprm->cred->euid = current_euid();
-	bprm->cred->egid = current_egid();
-
-	if (!(bprm->file->f_path.mnt->mnt_flags & MNT_NOSUID)) {
-		/* Set-uid? */
-		if (mode & S_ISUID) {
-			bprm->per_clear |= PER_CLEAR_ON_SETID;
-			bprm->cred->euid = inode->i_uid;
-		}
-
-		/* Set-gid? */
-		/*
-		 * If setgid is set but no group execute bit then this
-		 * is a candidate for mandatory locking, not a setgid
-		 * executable.
-		 */
-		if ((mode & (S_ISGID | S_IXGRP)) == (S_ISGID | S_IXGRP)) {
-			bprm->per_clear |= PER_CLEAR_ON_SETID;
-			bprm->cred->egid = inode->i_gid;
-		}
-	}
+	bprm_fill_uid(bprm);
 
 	/* fill in binprm security blob */
 	retval = security_bprm_set_creds(bprm);
@@ -1354,6 +1463,10 @@ int search_binary_handler(struct linux_binprm *bprm,struct pt_regs *regs)
 	int try,retval;
 	struct linux_binfmt *fmt;
 
+	/* This allows 4 levels of binfmt rewrites before failing hard. */
+	if (depth > 5)
+		return -ELOOP;
+
 	retval = security_bprm_check(bprm);
 	if (retval)
 		return retval;
@@ -1372,12 +1485,8 @@ int search_binary_handler(struct linux_binprm *bprm,struct pt_regs *regs)
 			if (!try_module_get(fmt->module))
 				continue;
 			read_unlock(&binfmt_lock);
+			bprm->recursion_depth = depth + 1;
 			retval = fn(bprm, regs);
-			/*
-			 * Restore the depth counter to its starting value
-			 * in this call, so we don't have to rely on every
-			 * load_binary function to restore it on return.
-			 */
 			bprm->recursion_depth = depth;
 			if (retval >= 0) {
 				if (depth == 0)
@@ -1470,6 +1579,12 @@ static int do_execve_common(const char *filename,
 	if (retval)
 		goto out_file;
 
+#ifdef CONFIG_UNIPAGE
+	retval = ksm_fork(bprm->mm, bprm->mm);
+	if (retval)
+		goto out;
+#endif
+
 	bprm->argc = count(argv, MAX_ARG_STRINGS);
 	if ((retval = bprm->argc) < 0)
 		goto out;
@@ -1499,10 +1614,14 @@ static int do_execve_common(const char *filename,
 	if (retval < 0)
 		goto out;
 
+	trace_fs_exec(filename);
 	/* execve succeeded */
 	current->fs->in_exec = 0;
 	current->in_execve = 0;
 	acct_update_integrals(current);
+#if defined(CONFIG_KMC_EVENTTRACKER_SUPPORT) || defined(CONFIG_KMC_NO_USER_PATCH)
+	__kmc_make_fork_tbl(current, 1, (unsigned long)filename);
+#endif
 	free_bprm(bprm);
 	if (displaced)
 		put_files_struct(displaced);
@@ -1510,6 +1629,9 @@ static int do_execve_common(const char *filename,
 
 out:
 	if (bprm->mm) {
+#ifdef CONFIG_UNIPAGE
+		ksm_exit(bprm->mm);
+#endif
 		acct_arg_size(bprm, 0);
 		mmput(bprm->mm);
 	}
@@ -1559,6 +1681,7 @@ int compat_do_execve(char *filename,
 		.is_compat = true,
 		.ptr.compat = __envp,
 	};
+	trace_fs_exec(filename);
 	return do_execve_common(filename, argv, envp, regs);
 }
 #endif
@@ -1622,15 +1745,35 @@ expand_fail:
 	return ret;
 }
 
-static int cn_print_exe_file(struct core_name *cn)
+static char *basename(char *path)
+{
+	char *s;
+	s = strrchr(path, '/');
+	return s ? s + 1 : path;
+}
+
+enum cn_print_type
+{
+	PR_FULL,
+	PR_BASE
+};
+
+static int cn_print_exe_file(struct core_name *cn, enum cn_print_type type)
 {
 	struct file *exe_file;
 	char *pathbuf, *path, *p;
 	int ret;
 
 	exe_file = get_mm_exe_file(current->mm);
+#ifdef CONFIG_EJ
+	if (!exe_file) {
+		ret = -EINVAL;
+		goto err;
+	}
+#else
 	if (!exe_file)
 		return cn_printf(cn, "(unknown)");
+#endif
 
 	pathbuf = kmalloc(PATH_MAX, GFP_TEMPORARY);
 	if (!pathbuf) {
@@ -1644,9 +1787,13 @@ static int cn_print_exe_file(struct core_name *cn)
 		goto free_buf;
 	}
 
+	if (PR_BASE == type) {
+		path = basename(path);
+	} else {
 	for (p = path; *p; p++)
 		if (*p == '/')
 			*p = '!';
+	}
 
 	ret = cn_printf(cn, "%s", path);
 
@@ -1654,6 +1801,10 @@ free_buf:
 	kfree(pathbuf);
 put_exe_file:
 	fput(exe_file);
+err:
+	if (ret) {
+		ret = cn_printf(cn, "%s", current->comm);
+	}
 	return ret;
 }
 
@@ -1729,7 +1880,10 @@ static int format_corename(struct core_name *cn, long signr)
 				err = cn_printf(cn, "%s", current->comm);
 				break;
 			case 'E':
-				err = cn_print_exe_file(cn);
+				err = cn_print_exe_file(cn, PR_FULL);
+				break;
+			case 'f':
+				err = cn_print_exe_file(cn, PR_BASE);
 				break;
 			/* core limit size */
 			case 'c':
@@ -1959,6 +2113,12 @@ static int __get_dumpable(unsigned long mm_flags)
 	return (ret >= 2) ? 2 : ret;
 }
 
+/*
+ * This returns the actual value of the suid_dumpable flag. For things
+ * that are using this for checking for privilege transitions, it must
+ * test against SUID_DUMP_USER rather than treating it as a boolean
+ * value.
+ */
 int get_dumpable(struct mm_struct *mm)
 {
 	return __get_dumpable(mm->flags);
@@ -2031,6 +2191,25 @@ static int umh_pipe_setup(struct subprocess_info *info, struct cred *new)
 	return 0;
 }
 
+static struct corewriter *cwtbl[] = {
+	[COREWRITER_RAW] = &core_raw,
+	&core_lz77,
+};
+#define N_COREWRITER ARRAY_SIZE(cwtbl)
+
+static uint cw_idx = COREWRITER_RAW;
+module_param_named(coremode, cw_idx, uint, S_IRUSR|S_IWUSR);
+
+static int corewriter_init(struct file *file, int ispipe)
+{
+	if (cw_idx >= N_COREWRITER || !cwtbl[cw_idx])
+		cw_idx = COREWRITER_RAW;
+	if (ispipe)
+		cw_idx = COREWRITER_RAW;
+
+	return 0;
+}
+
 void do_coredump(long signr, int exit_code, struct pt_regs *regs)
 {
 	struct core_state core_state;
@@ -2054,6 +2233,12 @@ void do_coredump(long signr, int exit_code, struct pt_regs *regs)
 		 */
 		.mm_flags = mm->flags,
 	};
+
+#ifdef CONFIG_EJ
+	if ('\0' == core_pattern[0]) {
+		goto fail;
+	}
+#endif
 
 	audit_core_dumps(signr);
 
@@ -2182,6 +2367,8 @@ void do_coredump(long signr, int exit_code, struct pt_regs *regs)
 		if (do_truncate(cprm.file->f_path.dentry, 0, 0, cprm.file))
 			goto close_fail;
 	}
+	if (corewriter_init(cprm.file, ispipe) < 0)
+		goto close_fail;
 
 	retval = binfmt->core_dump(&cprm);
 	if (retval)
@@ -2203,6 +2390,11 @@ fail_corename:
 fail_creds:
 	put_cred(cred);
 fail:
+#ifdef CONFIG_EXCEPTION_MONITOR
+	if (em_show_coredump(regs) == -1) {
+		printk(KERN_WARNING "Warning: em_show_coredump() failed.\n");
+	}
+#endif
 	return;
 }
 
@@ -2213,7 +2405,11 @@ fail:
  */
 int dump_write(struct file *file, const void *addr, int nr)
 {
-	return access_ok(VERIFY_READ, addr, nr) && file->f_op->write(file, addr, nr, &file->f_pos) == nr;
+	if (!access_ok(VERIFY_READ, addr, nr))
+		return 0;
+	if ((*cwtbl[cw_idx]->write)(file, addr, nr) < 0)
+		return 0;
+	return 1;
 }
 EXPORT_SYMBOL(dump_write);
 
@@ -2221,8 +2417,9 @@ int dump_seek(struct file *file, loff_t off)
 {
 	int ret = 1;
 
-	if (file->f_op->llseek && file->f_op->llseek != no_llseek) {
-		if (file->f_op->llseek(file, off, SEEK_CUR) < 0)
+	if (file->f_op->llseek && file->f_op->llseek != no_llseek
+	    && cwtbl[cw_idx]->seek) {
+		if ((*cwtbl[cw_idx]->seek)(file, off) < 0)
 			return 0;
 	} else {
 		char *buf = (char *)get_zeroed_page(GFP_KERNEL);

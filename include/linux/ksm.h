@@ -1,3 +1,4 @@
+/* 2015-06-08: File changed by Sony Corporation */
 #ifndef __LINUX_KSM_H
 #define __LINUX_KSM_H
 /*
@@ -20,10 +21,17 @@ struct page *ksm_does_need_to_copy(struct page *page,
 			struct vm_area_struct *vma, unsigned long address);
 
 #ifdef CONFIG_KSM
+
+#define KSM_RUN_STOP	0
+#define KSM_RUN_MERGE	1
+#define KSM_RUN_UNMERGE	2
+
 int ksm_madvise(struct vm_area_struct *vma, unsigned long start,
 		unsigned long end, int advice, unsigned long *vm_flags);
 int __ksm_enter(struct mm_struct *mm);
 void __ksm_exit(struct mm_struct *mm);
+void ksm_set_run_state(int flags);
+void ssboot_full_scan_merge_sync(void);
 
 static inline int ksm_fork(struct mm_struct *mm, struct mm_struct *oldmm)
 {

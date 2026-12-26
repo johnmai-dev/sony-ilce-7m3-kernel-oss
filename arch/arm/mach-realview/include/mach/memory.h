@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  arch/arm/mach-realview/include/mach/memory.h
  *
@@ -27,10 +28,6 @@
 #define PLAT_PHYS_OFFSET		UL(0x70000000)
 #else
 #define PLAT_PHYS_OFFSET		UL(0x00000000)
-#endif
-
-#ifdef CONFIG_ZONE_DMA
-#define ARM_DMA_ZONE_SIZE	SZ_256M
 #endif
 
 #ifdef CONFIG_SPARSEMEM

@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/calls.S
  *
@@ -385,6 +386,87 @@
 		CALL(sys_syncfs)
 		CALL(sys_sendmmsg)
 /* 375 */	CALL(sys_setns)
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 380 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 385 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 390 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 395 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 400 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 405 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 410 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 415 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 420 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 425 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 430 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 435 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 440 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 445 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 450 */	CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+		CALL(sys_ni_syscall)		/* reserved */
+/* 455 */	CALL(sys_migrate_pages)
+
 #ifndef syscalls_counted
 .equ syscalls_padding, ((NR_syscalls + 3) & ~3) - NR_syscalls
 #define syscalls_counted

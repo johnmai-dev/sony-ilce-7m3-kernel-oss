@@ -41,3 +41,5 @@ obj-$(CONFIG_BLK_DEV_DRBD)     += drbd/
 obj-$(CONFIG_BLK_DEV_RBD)     += rbd.o
 
 swim_mod-y	:= swim.o swim_asm.o
+
+obj-$(CONFIG_COMPSWAP)		+= compswap/

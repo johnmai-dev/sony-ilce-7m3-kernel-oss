@@ -1,3 +1,4 @@
+/* 2010-10-21: File changed by Sony Corporation */
 #ifndef __MACH_MX31_H__
 #define __MACH_MX31_H__
 
@@ -203,4 +204,7 @@ static inline void mx31_setup_weimcs(size_t cs,
 
 #define MX31_PROD_SIGNATURE		0x1	/* For MX31 */
 
+#ifdef CONFIG_MEMORY_HOTPLUG
+#define MAX_HOTPLUG_MEM        128 * 1024 * 1024
+#endif
 #endif /* ifndef __MACH_MX31_H__ */

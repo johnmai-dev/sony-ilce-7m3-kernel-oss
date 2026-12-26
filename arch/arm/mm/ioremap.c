@@ -1,3 +1,4 @@
+/* 2012-06-22: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/ioremap.c
  *
@@ -52,6 +53,7 @@ EXPORT_SYMBOL(ioremap_page);
 
 void __check_kvm_seq(struct mm_struct *mm)
 {
+#ifndef CONFIG_EJ_SPLIT_PAGETABLE
 	unsigned int seq;
 
 	do {
@@ -62,9 +64,10 @@ void __check_kvm_seq(struct mm_struct *mm)
 					pgd_index(VMALLOC_START)));
 		mm->context.kvm_seq = seq;
 	} while (seq != init_mm.context.kvm_seq);
+#endif
 }
 
-#ifndef CONFIG_SMP
+#if !defined(CONFIG_SMP) || defined(CONFIG_EJ_SPLIT_PAGETABLE)
 /*
  * Section support is unsafe on SMP - If you iounmap and ioremap a region,
  * the other CPUs will not see this change until their next context switch.
@@ -204,8 +207,11 @@ void __iomem * __arm_ioremap_pfn_caller(unsigned long pfn,
 	/*
 	 * Don't allow RAM to be mapped - this causes problems with ARMv6+
 	 */
+
+#if !defined(CONFIG_EJ_IOREMAP_NORMAL)
 	if (WARN_ON(pfn_valid(pfn)))
 		return NULL;
+#endif /* !CONFIG_EJ_IOREMAP_NORMAL */
 
 	type = get_mem_type(mtype);
 	if (!type)

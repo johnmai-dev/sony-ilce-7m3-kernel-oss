@@ -10,12 +10,22 @@
 
 extern unsigned int cacheid;
 
+#if defined(CONFIG_ARCH_CXD90014BASED) || defined(CONFIG_ARCH_CXD900X0BASED)
+/* precompute */
+#define cache_is_vivt()			0
+#define cache_is_vipt()			1
+#define cache_is_vipt_nonaliasing()	1
+#define cache_is_vipt_aliasing()	0
+#define icache_is_vivt_asid_tagged()	0
+#define icache_is_vipt_aliasing()	1
+#else
 #define cache_is_vivt()			cacheid_is(CACHEID_VIVT)
 #define cache_is_vipt()			cacheid_is(CACHEID_VIPT)
 #define cache_is_vipt_nonaliasing()	cacheid_is(CACHEID_VIPT_NONALIASING)
 #define cache_is_vipt_aliasing()	cacheid_is(CACHEID_VIPT_ALIASING)
 #define icache_is_vivt_asid_tagged()	cacheid_is(CACHEID_ASID_TAGGED)
 #define icache_is_vipt_aliasing()	cacheid_is(CACHEID_VIPT_I_ALIASING)
+#endif
 
 /*
  * __LINUX_ARM_ARCH__ is the minimum supported CPU architecture

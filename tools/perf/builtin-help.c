@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * builtin-help.c
  *
@@ -439,6 +440,11 @@ int cmd_help(int argc, const char **argv, const char *prefix __used)
 	alias = alias_lookup(argv[0]);
 	if (alias && !is_perf_command(argv[0])) {
 		printf("`perf %s' is aliased to `%s'\n", argv[0], alias);
+		return 0;
+	}
+
+	if (argv[0]) {
+		printf("\n %s\n\n", perf_more_info_string);
 		return 0;
 	}
 

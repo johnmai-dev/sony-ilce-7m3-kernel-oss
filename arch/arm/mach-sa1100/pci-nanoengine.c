@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/arch/arm/mach-sa1100/pci-nanoengine.c
  *
@@ -251,6 +252,9 @@ static int __init pci_nanoengine_setup_resources(struct resource **resource)
 int __init pci_nanoengine_setup(int nr, struct pci_sys_data *sys)
 {
 	int ret = 0;
+
+	pcibios_min_io = 0;
+	pcibios_min_mem = 0;
 
 	if (nr == 0) {
 		sys->mem_offset = NANO_PCI_MEM_RW_PHYS;

@@ -19,6 +19,7 @@
 #include <linux/cpu.h>
 #include <linux/pm_runtime.h>
 #include "pci.h"
+#include <linux/snsc_boot_time.h>
 
 struct pci_dynid {
 	struct list_head node;
@@ -615,6 +616,7 @@ static int pci_pm_prepare(struct device *dev)
 	struct device_driver *drv = dev->driver;
 	int error = 0;
 
+	dev_dbg(&to_pci_dev(dev)->dev, "%s\n", __func__);
 	/*
 	 * PCI devices suspended at run time need to be resumed at this
 	 * point, because in general it is necessary to reconfigure them for
@@ -626,8 +628,10 @@ static int pci_pm_prepare(struct device *dev)
 	 */
 	pm_runtime_get_sync(dev);
 
-	if (drv && drv->pm && drv->pm->prepare)
+	if (drv && drv->pm && drv->pm->prepare) {
+		dev_dbg(&to_pci_dev(dev)->dev, "%s: call %s\n", __func__, drv->name);
 		error = drv->pm->prepare(dev);
+	}
 
 	return error;
 }
@@ -636,8 +640,11 @@ static void pci_pm_complete(struct device *dev)
 {
 	struct device_driver *drv = dev->driver;
 
-	if (drv && drv->pm && drv->pm->complete)
+	dev_dbg(&to_pci_dev(dev)->dev, "%s\n", __func__);
+	if (drv && drv->pm && drv->pm->complete) {
+		dev_dbg(&to_pci_dev(dev)->dev, "%s: call %s\n", __func__, drv->name);
 		drv->pm->complete(dev);
+	}
 
 	pm_runtime_put_sync(dev);
 }
@@ -656,10 +663,12 @@ static int pci_pm_suspend(struct device *dev)
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
 
+	dev_dbg(&pci_dev->dev, "%s\n", __func__);
 	if (pci_has_legacy_pm_support(pci_dev))
 		return pci_legacy_suspend(dev, PMSG_SUSPEND);
 
 	if (!pm) {
+		dev_dbg(&pci_dev->dev, "%s: call pci_pm_default_suspend\n", __func__);
 		pci_pm_default_suspend(pci_dev);
 		goto Fixup;
 	}
@@ -668,6 +677,7 @@ static int pci_pm_suspend(struct device *dev)
 		pci_power_t prev = pci_dev->current_state;
 		int error;
 
+		dev_dbg(&pci_dev->dev, "%s: call %s\n", __func__, dev->driver->name);
 		error = pm->suspend(dev);
 		suspend_report_result(pm->suspend, error);
 		if (error)
@@ -692,10 +702,12 @@ static int pci_pm_suspend_noirq(struct device *dev)
 	struct pci_dev *pci_dev = to_pci_dev(dev);
 	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
 
+	dev_dbg(&pci_dev->dev, "%s\n", __func__);
 	if (pci_has_legacy_pm_support(pci_dev))
 		return pci_legacy_suspend_late(dev, PMSG_SUSPEND);
 
 	if (!pm) {
+		dev_dbg(&pci_dev->dev, "%s: call pci_save_state\n", __func__);
 		pci_save_state(pci_dev);
 		return 0;
 	}
@@ -704,6 +716,7 @@ static int pci_pm_suspend_noirq(struct device *dev)
 		pci_power_t prev = pci_dev->current_state;
 		int error;
 
+		dev_dbg(&pci_dev->dev, "%s: call %s\n", __func__, dev->driver->name);
 		error = pm->suspend_noirq(dev);
 		suspend_report_result(pm->suspend_noirq, error);
 		if (error)
@@ -719,12 +732,25 @@ static int pci_pm_suspend_noirq(struct device *dev)
 	}
 
 	if (!pci_dev->state_saved) {
+		dev_dbg(&pci_dev->dev, "%s: pci_save_state\n", __func__);
 		pci_save_state(pci_dev);
 		if (!pci_is_bridge(pci_dev))
 			pci_prepare_to_sleep(pci_dev);
 	}
 
 	pci_pm_set_unknown_state(pci_dev);
+
+	/*
+	 * Some BIOSes from ASUS have a bug: If a USB EHCI host controller's
+	 * PCI COMMAND register isn't 0, the BIOS assumes that the controller
+	 * hasn't been quiesced and tries to turn it off.  If the controller
+	 * is already in D3, this can hang or cause memory corruption.
+	 *
+	 * Since the value of the COMMAND register doesn't matter once the
+	 * device has been suspended, we can safely set it to 0 here.
+	 */
+	if (pci_dev->class == PCI_CLASS_SERIAL_USB_EHCI)
+		pci_write_config_word(pci_dev, PCI_COMMAND, 0);
 
 	return 0;
 }
@@ -735,13 +761,17 @@ static int pci_pm_resume_noirq(struct device *dev)
 	struct device_driver *drv = dev->driver;
 	int error = 0;
 
+	BOOT_TIME_ADD();
+	dev_dbg(&pci_dev->dev, "%s\n", __func__);
 	pci_pm_default_resume_early(pci_dev);
 
 	if (pci_has_legacy_pm_support(pci_dev))
 		return pci_legacy_resume_early(dev);
 
-	if (drv && drv->pm && drv->pm->resume_noirq)
+	if (drv && drv->pm && drv->pm->resume_noirq) {
+		dev_dbg(&pci_dev->dev, "%s: call %s\n", __func__, drv->name);
 		error = drv->pm->resume_noirq(dev);
+	}
 
 	return error;
 }
@@ -752,6 +782,7 @@ static int pci_pm_resume(struct device *dev)
 	const struct dev_pm_ops *pm = dev->driver ? dev->driver->pm : NULL;
 	int error = 0;
 
+	dev_dbg(&pci_dev->dev, "%s\n", __func__);
 	/*
 	 * This is necessary for the suspend error path in which resume is
 	 * called without restoring the standard config registers of the device.
@@ -765,6 +796,7 @@ static int pci_pm_resume(struct device *dev)
 	pci_pm_default_resume(pci_dev);
 
 	if (pm) {
+		dev_dbg(&pci_dev->dev, "%s: call %s\n", __func__, dev->driver->name);
 		if (pm->resume)
 			error = pm->resume(dev);
 	} else {
@@ -923,6 +955,13 @@ static int pci_pm_poweroff_noirq(struct device *dev)
 
 	if (!pci_dev->state_saved && !pci_is_bridge(pci_dev))
 		pci_prepare_to_sleep(pci_dev);
+
+	/*
+	 * The reason for doing this here is the same as for the analogous code
+	 * in pci_pm_suspend_noirq().
+	 */
+	if (pci_dev->class == PCI_CLASS_SERIAL_USB_EHCI)
+		pci_write_config_word(pci_dev, PCI_COMMAND, 0);
 
 	return 0;
 }

@@ -202,6 +202,17 @@ static int board_added(struct slot *p_slot)
 		if (retval)
 			return retval;
 	}
+#ifdef CONFIG_HOTPLUG_PCI_USE_PERST
+	else {
+		extern int pcie_port_perst(struct pci_dev *bridge, int assert);
+		/* De-assert Secondary Bus Reset */
+		if (pcie_port_perst(ctrl->pcie->port, 0)) {
+			/* refer pciehp_check_link_status()
+			msleep(100);
+			*/
+		}
+	}
+#endif /* CONFIG_HOTPLUG_PCI_USE_PERST */
 
 	if (PWR_LED(ctrl))
 		pciehp_green_led_blink(p_slot);
@@ -265,6 +276,14 @@ static int remove_board(struct slot *p_slot)
 		 */
 		msleep(1000);
 	}
+#ifdef CONFIG_HOTPLUG_PCI_USE_PERST
+	else {
+		extern int pcie_port_perst(struct pci_dev *bridge, int assert);
+		/* Assert Secondary Bus Reset */
+		pcie_port_perst(ctrl->pcie->port, 1);
+		msleep(2);
+	}
+#endif /* CONFIG_HOTPLUG_PCI_USE_PERST */
 
 	/* turn off Green LED */
 	if (PWR_LED(ctrl))

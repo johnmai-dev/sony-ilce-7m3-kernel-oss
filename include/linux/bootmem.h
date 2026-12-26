@@ -1,3 +1,4 @@
+/* 2009-07-06: File changed by Sony Corporation */
 /*
  * Discontiguous memory support, Kanoj Sarcar, SGI, Nov 1999
  */
@@ -170,5 +171,19 @@ extern void *alloc_large_system_hash(const char *tablename,
 #endif
 extern int hashdist;		/* Distribute hashes across NUMA nodes? */
 
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+#define MAX_RESERVE_AREAS CONFIG_SNSC_MAX_RESERVE_AREA
+struct reserved_mem{
+	unsigned long start;
+	unsigned long size;
+};
+
+extern struct reserved_mem reserved_mem[];
+extern unsigned long reserve_mem_nr_map;
+extern int is_ext_reserved_area(unsigned long phys);
+extern int is_range_reserved_area(unsigned long start_addr, unsigned long end_addr);
+#else
+#define is_ext_reserved_area(x) 0
+#endif /* CONFIG_SNSC_MEMORY_RESERVE_SUPPORT */
 
 #endif /* _LINUX_BOOTMEM_H */

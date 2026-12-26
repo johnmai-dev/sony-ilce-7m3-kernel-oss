@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * drivers/misc/spear13xx_pcie_gadget.c
  *

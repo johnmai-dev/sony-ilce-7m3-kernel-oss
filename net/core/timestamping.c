@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * PTP 1588 clock support - support for timestamping in PHY devices
  *

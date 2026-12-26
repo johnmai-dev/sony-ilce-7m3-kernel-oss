@@ -1,3 +1,4 @@
+/* 2012-04-12: File changed by Sony Corporation */
 /*
  *  linux/mm/swap_state.c
  *
@@ -28,7 +29,7 @@
  */
 static const struct address_space_operations swap_aops = {
 	.writepage	= swap_writepage,
-	.set_page_dirty	= __set_page_dirty_nobuffers,
+	.set_page_dirty	= __set_page_dirty_no_writeback,
 	.migratepage	= migrate_page,
 };
 
@@ -146,10 +147,22 @@ int add_to_swap(struct page *page)
 {
 	swp_entry_t entry;
 	int err;
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	struct page_cgroup *page_cg;
+	struct mem_cgroup *mem_cg;
+#endif
 
 	VM_BUG_ON(!PageLocked(page));
 	VM_BUG_ON(!PageUptodate(page));
 
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	page_cg = lookup_page_cgroup(page);
+	mem_cg = page_cg->mem_cgroup;
+
+	if (!mem_cgroup_check_under_swap_limit(mem_cg)) {
+		return 0;
+	}
+#endif
 	entry = get_swap_page();
 	if (!entry.val)
 		return 0;

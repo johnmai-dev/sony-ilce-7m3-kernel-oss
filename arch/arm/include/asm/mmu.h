@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef __ARM_MMU_H
 #define __ARM_MMU_H
 
@@ -6,7 +7,12 @@
 typedef struct {
 #ifdef CONFIG_CPU_HAS_ASID
 	unsigned int id;
-	spinlock_t id_lock;
+	raw_spinlock_t id_lock;
+#if defined(CONFIG_EJ_SIMPLE_ASID) && !defined(CONFIG_EJ_MAX_CONCURRENT_255)
+	atomic_t online;
+	raw_spinlock_t lock;
+	struct list_head list;
+#endif
 #endif
 	unsigned int kvm_seq;
 } mm_context_t;
@@ -16,7 +22,7 @@ typedef struct {
 
 /* init_mm.context.id_lock should be initialized. */
 #define INIT_MM_CONTEXT(name)                                                 \
-	.context.id_lock    = __SPIN_LOCK_UNLOCKED(name.context.id_lock),
+	.context.id_lock    = __RAW_SPIN_LOCK_UNLOCKED(name.context.id_lock),
 #else
 #define ASID(mm)	(0)
 #endif

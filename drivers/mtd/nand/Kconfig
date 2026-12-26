@@ -121,6 +121,10 @@ config MTD_NAND_OMAP2
 	help
           Support for NAND flash on Texas Instruments OMAP2 and OMAP3 platforms.
 
+config MTD_NAND_NE1
+    bool "NAND Flash device on NE1 board"
+    depends on ARCH_NE1 && MTD_NAND && MTD_PARTITIONS
+
 config MTD_NAND_IDS
 	tristate
 

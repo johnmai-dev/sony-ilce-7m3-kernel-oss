@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/head-common.S
  *
@@ -78,6 +79,15 @@ ENDPROC(__vet_atags)
  */
 	__INIT
 __mmap_switched:
+#if defined(CONFIG_DEBUG_EARLY)
+	mov	r7, #'5'
+	bl	_printch			@ r3, r6 corrupted
+#endif
+#if defined(CONFIG_EJ_PREPARE_SECONDARY_PGDIR_INSTEAD_OF_INIT_MM)
+	mov     fp, #CONFIG_EJ_SPLIT_SHIFT
+	mcr	p15, 0, fp, c2, c0, 2		@ TTB control register
+#endif /* CONFIG_EJ_PREPARE_SECONDARY_PGDIR_INSTEAD_OF_INIT_MM*/
+
 	adr	r3, __mmap_switched_data
 
 	ldmia	r3!, {r4, r5, r6, r7}
@@ -100,6 +110,10 @@ __mmap_switched:
 	str	r2, [r6]			@ Save atags pointer
 	bic	r4, r0, #CR_A			@ Clear 'A' bit
 	stmia	r7, {r0, r4}			@ Save control register values
+#if defined(CONFIG_DEBUG_EARLY)
+	mov	r7, #'6'
+	bl	_printch			@ r3, r6 corrupted
+#endif
 	b	start_kernel
 ENDPROC(__mmap_switched)
 
@@ -114,7 +128,7 @@ __mmap_switched_data:
 	.long	__machine_arch_type		@ r5
 	.long	__atags_pointer			@ r6
 	.long	cr_alignment			@ r7
-	.long	init_thread_union + THREAD_START_SP @ sp
+	.long	init_thread_union + DEF_START_SP @ sp
 	.size	__mmap_switched_data, . - __mmap_switched_data
 
 /*

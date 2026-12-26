@@ -1,3 +1,4 @@
+/* 2012-04-16: File changed by Sony Corporation */
 /*
  * Simple NUMA memory policy for the Linux kernel.
  *
@@ -211,6 +212,11 @@ static int mpol_set_nodemask(struct mempolicy *pol,
 	/* if mode is MPOL_DEFAULT, pol is NULL. This is right. */
 	if (pol == NULL)
 		return 0;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	/* No need to maintain nodemask for BIND_ORDER policy */
+	if (pol->mode == MPOL_BIND_ORDER)
+		return 0;
+#endif
 	/* Check N_HIGH_MEMORY */
 	nodes_and(nsc->mask1,
 		  cpuset_current_mems_allowed, node_states[N_HIGH_MEMORY]);
@@ -242,13 +248,34 @@ static int mpol_set_nodemask(struct mempolicy *pol,
  * This function just creates a new policy, does some check and simple
  * initialization. You must invoke mpol_set_nodemask() to set nodes.
  */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+static struct mempolicy *mpol_new(unsigned short mode, unsigned short flags,
+				  nodemask_t *nodes, int no)
+#else
 static struct mempolicy *mpol_new(unsigned short mode, unsigned short flags,
 				  nodemask_t *nodes)
+#endif
 {
 	struct mempolicy *policy;
 
 	pr_debug("setting mode %d flags %d nodes[0] %lx\n",
 		 mode, flags, nodes ? nodes_addr(*nodes)[0] : -1);
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	if (mode == MPOL_BIND_ORDER) {
+		policy = kmem_cache_alloc(policy_cache, GFP_KERNEL);
+		if (!policy)
+			return ERR_PTR(-ENOMEM);
+		atomic_set(&policy->refcnt, 1);
+		policy->mode = mode;
+		policy->flags = flags;
+		policy->v.nodeorder = no;
+		policy->w.cpuset_mems_allowed =
+					cpuset_current_mems_allowed;
+
+		return policy;
+	}
+#endif
 
 	if (mode == MPOL_DEFAULT) {
 		if (nodes && !nodes_empty(*nodes))
@@ -606,24 +633,39 @@ check_range(struct mm_struct *mm, unsigned long start, unsigned long end,
 	return first;
 }
 
-/* Apply policy to a single VMA */
-static int policy_vma(struct vm_area_struct *vma, struct mempolicy *new)
+/*
+ * Apply policy to a single VMA
+ * This must be called with the mmap_sem held for writing.
+ */
+static int vma_replace_policy(struct vm_area_struct *vma,
+						struct mempolicy *pol)
 {
-	int err = 0;
-	struct mempolicy *old = vma->vm_policy;
+	int err;
+	struct mempolicy *old;
+	struct mempolicy *new;
 
 	pr_debug("vma %lx-%lx/%lx vm_ops %p vm_file %p set_policy %p\n",
 		 vma->vm_start, vma->vm_end, vma->vm_pgoff,
 		 vma->vm_ops, vma->vm_file,
 		 vma->vm_ops ? vma->vm_ops->set_policy : NULL);
 
-	if (vma->vm_ops && vma->vm_ops->set_policy)
+	new = mpol_dup(pol);
+	if (IS_ERR(new))
+		return PTR_ERR(new);
+
+	if (vma->vm_ops && vma->vm_ops->set_policy) {
 		err = vma->vm_ops->set_policy(vma, new);
-	if (!err) {
-		mpol_get(new);
-		vma->vm_policy = new;
-		mpol_put(old);
+		if (err)
+			goto err_out;
 	}
+
+	old = vma->vm_policy;
+	vma->vm_policy = new; /* protected by mmap_sem */
+	mpol_put(old);
+
+	return 0;
+ err_out:
+	mpol_put(new);
 	return err;
 }
 
@@ -666,7 +708,7 @@ static int mbind_range(struct mm_struct *mm, unsigned long start,
 			if (err)
 				goto out;
 		}
-		err = policy_vma(vma, new_pol);
+		err = vma_replace_policy(vma, new_pol);
 		if (err)
 			goto out;
 	}
@@ -706,18 +748,27 @@ static void mpol_set_task_struct_flag(void)
 }
 
 /* Set the process memory policy */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+static long do_set_mempolicy(unsigned short mode, unsigned short flags,
+			     nodemask_t *nodes, int no)
+#else
 static long do_set_mempolicy(unsigned short mode, unsigned short flags,
 			     nodemask_t *nodes)
+#endif
 {
 	struct mempolicy *new, *old;
 	struct mm_struct *mm = current->mm;
 	NODEMASK_SCRATCH(scratch);
-	int ret;
+	int ret = -1;
 
 	if (!scratch)
 		return -ENOMEM;
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+       new = mpol_new(mode, flags, nodes, no);
+#else
 	new = mpol_new(mode, flags, nodes);
+#endif
 	if (IS_ERR(new)) {
 		ret = PTR_ERR(new);
 		goto out;
@@ -778,6 +829,13 @@ static void get_policy_nodemask(struct mempolicy *p, nodemask_t *nodes)
 			node_set(p->v.preferred_node, *nodes);
 		/* else return empty node mask for local allocation */
 		break;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	case MPOL_BIND_ORDER:
+               /* Maybe we should return nodeorder's corresponding node
+                * mask here? */
+               break;
+#endif
+
 	default:
 		BUG();
 	}
@@ -933,7 +991,7 @@ static int migrate_to_node(struct mm_struct *mm, int source, int dest,
 
 	if (!list_empty(&pagelist)) {
 		err = migrate_pages(&pagelist, new_node_page, dest,
-								false, true);
+							false, MIGRATE_SYNC);
 		if (err)
 			putback_lru_pages(&pagelist);
 	}
@@ -1074,9 +1132,15 @@ static struct page *new_vma_page(struct page *page, unsigned long private, int *
 }
 #endif
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+static long do_mbind(unsigned long start, unsigned long len,
+		     unsigned short mode, unsigned short mode_flags,
+		     nodemask_t *nmask, unsigned long flags, int no)
+#else
 static long do_mbind(unsigned long start, unsigned long len,
 		     unsigned short mode, unsigned short mode_flags,
 		     nodemask_t *nmask, unsigned long flags)
+#endif
 {
 	struct vm_area_struct *vma;
 	struct mm_struct *mm = current->mm;
@@ -1105,7 +1169,11 @@ static long do_mbind(unsigned long start, unsigned long len,
 	if (end == start)
 		return 0;
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	new = mpol_new(mode, mode_flags, nmask, no);
+#else
 	new = mpol_new(mode, mode_flags, nmask);
+#endif
 	if (IS_ERR(new))
 		return PTR_ERR(new);
 
@@ -1169,6 +1237,13 @@ static long do_mbind(unsigned long start, unsigned long len,
 	mpol_put(new);
 	return err;
 }
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+extern int is_there_ro_rw_node(void);
+extern int is_nodeorder_valid(int);
+extern int is_nodeorder_init_finished;
+extern int default_nodeorder;
+#endif
 
 /*
  * User space interface with variable sized bitmaps for nodelists.
@@ -1252,10 +1327,30 @@ SYSCALL_DEFINE6(mbind, unsigned long, start, unsigned long, len,
 	if ((mode_flags & MPOL_F_STATIC_NODES) &&
 	    (mode_flags & MPOL_F_RELATIVE_NODES))
 		return -EINVAL;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	if (mode == MPOL_BIND_ORDER) {
+		/* In this mode, maxnode means nodeorder. */
+		if (!is_nodeorder_valid((int)maxnode))
+			return -EINVAL;
+		memset(&nodes, 0, sizeof(nodemask_t));
+	} else {
+		/* If ro/rw node is specified by nodero= or noderw= kernel
+		 * parameters, MPOL_BIND_ORDER is the only available memory
+		 * policy.  See memplug's specification.
+		 */
+		if (is_there_ro_rw_node())
+			return -EINVAL;
+		err = get_nodes(&nodes, nmask, maxnode);
+		if (err)
+			return err;
+	}
+	return do_mbind(start, len, mode, mode_flags, &nodes, flags, maxnode);
+#else
 	err = get_nodes(&nodes, nmask, maxnode);
 	if (err)
 		return err;
 	return do_mbind(start, len, mode, mode_flags, &nodes, flags);
+#endif
 }
 
 /* Set the process memory policy */
@@ -1272,10 +1367,30 @@ SYSCALL_DEFINE3(set_mempolicy, int, mode, unsigned long __user *, nmask,
 		return -EINVAL;
 	if ((flags & MPOL_F_STATIC_NODES) && (flags & MPOL_F_RELATIVE_NODES))
 		return -EINVAL;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	if (mode == MPOL_BIND_ORDER) {
+		/* In this mode, maxnode means nodeorder. */
+		if (!is_nodeorder_valid((int)maxnode))
+			return -EINVAL;
+		memset(&nodes, 0, sizeof(nodemask_t));
+	} else {
+		/* If ro/rw node is specified by nodero= or noderw= kernel
+		 * parameters, MPOL_BIND_ORDER is the only available memory
+		 * policy.  See memplug's specification.
+		 */
+		if (is_there_ro_rw_node())
+			return -EINVAL;
+		err = get_nodes(&nodes, nmask, maxnode);
+		if (err)
+			return err;
+	}
+	return do_set_mempolicy(mode, flags, &nodes, maxnode);
+#else
 	err = get_nodes(&nodes, nmask, maxnode);
 	if (err)
 		return err;
 	return do_set_mempolicy(mode, flags, &nodes);
+#endif
 }
 
 SYSCALL_DEFINE4(migrate_pages, pid_t, pid, unsigned long, maxnode,
@@ -1496,8 +1611,18 @@ struct mempolicy *get_vma_policy(struct task_struct *task,
 									addr);
 			if (vpol)
 				pol = vpol;
-		} else if (vma->vm_policy)
+		} else if (vma->vm_policy) {
 			pol = vma->vm_policy;
+
+			/*
+			 * shmem_alloc_page() passes MPOL_F_SHARED policy with
+			 * a pseudo vma whose vma->vm_ops=NULL. Take a reference
+			 * count on these policies which will be dropped by
+			 * mpol_cond_put() later
+			 */
+			if (mpol_needs_cond_ref(pol))
+				mpol_get(pol);
+		}
 	}
 	if (!pol)
 		pol = &default_policy;
@@ -1520,14 +1645,34 @@ static nodemask_t *policy_nodemask(gfp_t gfp, struct mempolicy *policy)
 }
 
 /* Return a zonelist indicated by gfp for node representing a mempolicy */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+struct zonelist *policy_zonelist(gfp_t gfp, struct mempolicy *policy, int nd)
+#else
 static struct zonelist *policy_zonelist(gfp_t gfp, struct mempolicy *policy,
 	int nd)
+#endif
 {
 	switch (policy->mode) {
 	case MPOL_PREFERRED:
 		if (!(policy->flags & MPOL_F_LOCAL))
 			nd = policy->v.preferred_node;
 		break;
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	case MPOL_BIND_ORDER:
+		/*
+                 * Before nodeorder is completely initialized, use default
+		 * mempolicy.
+                 */
+		if (is_nodeorder_init_finished && gfp_zone(gfp) >= ZONE_MOVABLE) {
+			if (gfp & __GFP_RO_PAGECACHE)
+				return nodeorder[policy->v.nodeorder].rw_exclude_zl;
+			else
+				return nodeorder[policy->v.nodeorder].ro_exclude_zl;
+		}
+
+		nd = numa_node_id();
+		break;
+#endif
 	case MPOL_BIND:
 		/*
 		 * Normally, MPOL_BIND allocations are node-local within the
@@ -1597,6 +1742,14 @@ unsigned slab_node(struct mempolicy *policy)
 							&zone);
 		return zone ? zone->node : numa_node_id();
 	}
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	case MPOL_BIND_ORDER:
+		/*
+		 * Kernel allocation won't comply with nodeorder,
+		 * so just return 0.
+		 */
+		return 0;
+#endif
 
 	default:
 		BUG();
@@ -1777,8 +1930,25 @@ out:
 
 /* Allocate a page in interleaved policy.
    Own path because it needs to do special accounting. */
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+/*
+ * alloc_pages_current() has 2 pathes to reach __alloc_pages():
+ *
+ *   1. alloc_pages_current() -> __alloc_pages()
+ *   2. alloc_pages_current() -> this function -> __alloc_pages()
+ *
+ * If pageacct is enabled, inlining this function makes it possible to get
+ * return address in alloc_pages_current() by calling
+ * __builtin_return_address(0) in __alloc_pages() in both cases. Or else
+ * some code need to be inserted into this funtion to judge whether
+ * __alloc_pages() is called from this function or not.
+ */
+static inline struct page *alloc_page_interleave(gfp_t gfp, unsigned order,
+					unsigned nid)
+#else
 static struct page *alloc_page_interleave(gfp_t gfp, unsigned order,
 					unsigned nid)
+#endif
 {
 	struct zonelist *zl;
 	struct page *page;
@@ -1817,18 +1987,24 @@ struct page *
 alloc_pages_vma(gfp_t gfp, int order, struct vm_area_struct *vma,
 		unsigned long addr, int node)
 {
-	struct mempolicy *pol = get_vma_policy(current, vma, addr);
+	struct mempolicy *pol;
 	struct zonelist *zl;
 	struct page *page;
+	unsigned int cpuset_mems_cookie;
 
-	get_mems_allowed();
+retry_cpuset:
+	pol = get_vma_policy(current, vma, addr);
+	cpuset_mems_cookie = get_mems_allowed();
+
 	if (unlikely(pol->mode == MPOL_INTERLEAVE)) {
 		unsigned nid;
 
 		nid = interleave_nid(pol, vma, addr, PAGE_SHIFT + order);
 		mpol_cond_put(pol);
 		page = alloc_page_interleave(gfp, order, nid);
-		put_mems_allowed();
+		if (unlikely(!put_mems_allowed(cpuset_mems_cookie) && !page))
+			goto retry_cpuset;
+
 		return page;
 	}
 	zl = policy_zonelist(gfp, pol, node);
@@ -1839,7 +2015,8 @@ alloc_pages_vma(gfp_t gfp, int order, struct vm_area_struct *vma,
 		struct page *page =  __alloc_pages_nodemask(gfp, order,
 						zl, policy_nodemask(gfp, pol));
 		__mpol_put(pol);
-		put_mems_allowed();
+		if (unlikely(!put_mems_allowed(cpuset_mems_cookie) && !page))
+			goto retry_cpuset;
 		return page;
 	}
 	/*
@@ -1847,7 +2024,8 @@ alloc_pages_vma(gfp_t gfp, int order, struct vm_area_struct *vma,
 	 */
 	page = __alloc_pages_nodemask(gfp, order, zl,
 				      policy_nodemask(gfp, pol));
-	put_mems_allowed();
+	if (unlikely(!put_mems_allowed(cpuset_mems_cookie) && !page))
+		goto retry_cpuset;
 	return page;
 }
 
@@ -1874,11 +2052,18 @@ struct page *alloc_pages_current(gfp_t gfp, unsigned order)
 {
 	struct mempolicy *pol = current->mempolicy;
 	struct page *page;
+	unsigned int cpuset_mems_cookie;
 
+#if defined(CONFIG_SNSC_PAGES_ACCOUNTING)
+	asm (".global alloc_pages_current_start");
+	asm ("alloc_pages_current_start:");
+#endif
 	if (!pol || in_interrupt() || (gfp & __GFP_THISNODE))
 		pol = &default_policy;
 
-	get_mems_allowed();
+retry_cpuset:
+	cpuset_mems_cookie = get_mems_allowed();
+
 	/*
 	 * No reference counting needed for current->mempolicy
 	 * nor system default_policy
@@ -1889,7 +2074,28 @@ struct page *alloc_pages_current(gfp_t gfp, unsigned order)
 		page = __alloc_pages_nodemask(gfp, order,
 				policy_zonelist(gfp, pol, numa_node_id()),
 				policy_nodemask(gfp, pol));
-	put_mems_allowed();
+
+#if defined(CONFIG_SNSC_PAGES_ACCOUNTING)
+	if (page) {
+		extern const void __get_free_pages_start;
+		extern const void __get_free_pages_end;
+		extern void pages_account(const void *caller, const void *addr, int size, int req);
+
+		void *caller = __builtin_return_address(0);
+		if (caller < &__get_free_pages_start ||
+			caller > &__get_free_pages_end) {
+			pages_account(caller, page_address(page), PAGE_SIZE<<order, PAGE_SIZE<<order);
+		}
+	}
+
+	asm (".global alloc_pages_current_end");
+	asm ("alloc_pages_current_end:");
+
+#endif
+
+	if (unlikely(!put_mems_allowed(cpuset_mems_cookie) && !page))
+		goto retry_cpuset;
+
 	return page;
 }
 EXPORT_SYMBOL(alloc_pages_current);
@@ -1934,28 +2140,6 @@ struct mempolicy *__mpol_dup(struct mempolicy *old)
 	return new;
 }
 
-/*
- * If *frompol needs [has] an extra ref, copy *frompol to *tompol ,
- * eliminate the * MPOL_F_* flags that require conditional ref and
- * [NOTE!!!] drop the extra ref.  Not safe to reference *frompol directly
- * after return.  Use the returned value.
- *
- * Allows use of a mempolicy for, e.g., multiple allocations with a single
- * policy lookup, even if the policy needs/has extra ref on lookup.
- * shmem_readahead needs this.
- */
-struct mempolicy *__mpol_cond_copy(struct mempolicy *tompol,
-						struct mempolicy *frompol)
-{
-	if (!mpol_needs_cond_ref(frompol))
-		return frompol;
-
-	*tompol = *frompol;
-	tompol->flags &= ~MPOL_F_SHARED;	/* copy doesn't need unref */
-	__mpol_put(frompol);
-	return tompol;
-}
-
 /* Slow path of a mempolicy comparison */
 int __mpol_equal(struct mempolicy *a, struct mempolicy *b)
 {
@@ -1992,7 +2176,7 @@ int __mpol_equal(struct mempolicy *a, struct mempolicy *b)
  */
 
 /* lookup first element intersecting start-end */
-/* Caller holds sp->lock */
+/* Caller holds sp->mutex */
 static struct sp_node *
 sp_lookup(struct shared_policy *sp, unsigned long start, unsigned long end)
 {
@@ -2056,36 +2240,50 @@ mpol_shared_policy_lookup(struct shared_policy *sp, unsigned long idx)
 
 	if (!sp->root.rb_node)
 		return NULL;
-	spin_lock(&sp->lock);
+	mutex_lock(&sp->mutex);
 	sn = sp_lookup(sp, idx, idx+1);
 	if (sn) {
 		mpol_get(sn->policy);
 		pol = sn->policy;
 	}
-	spin_unlock(&sp->lock);
+	mutex_unlock(&sp->mutex);
 	return pol;
+}
+
+static void sp_free(struct sp_node *n)
+{
+	mpol_put(n->policy);
+	kmem_cache_free(sn_cache, n);
 }
 
 static void sp_delete(struct shared_policy *sp, struct sp_node *n)
 {
 	pr_debug("deleting %lx-l%lx\n", n->start, n->end);
 	rb_erase(&n->nd, &sp->root);
-	mpol_put(n->policy);
-	kmem_cache_free(sn_cache, n);
+	sp_free(n);
 }
 
 static struct sp_node *sp_alloc(unsigned long start, unsigned long end,
 				struct mempolicy *pol)
 {
-	struct sp_node *n = kmem_cache_alloc(sn_cache, GFP_KERNEL);
+	struct sp_node *n;
+	struct mempolicy *newpol;
 
+	n = kmem_cache_alloc(sn_cache, GFP_KERNEL);
 	if (!n)
 		return NULL;
+
+	newpol = mpol_dup(pol);
+	if (IS_ERR(newpol)) {
+		kmem_cache_free(sn_cache, n);
+		return NULL;
+	}
+	newpol->flags |= MPOL_F_SHARED;
+
 	n->start = start;
 	n->end = end;
-	mpol_get(pol);
-	pol->flags |= MPOL_F_SHARED;	/* for unref */
-	n->policy = pol;
+	n->policy = newpol;
+
 	return n;
 }
 
@@ -2093,10 +2291,10 @@ static struct sp_node *sp_alloc(unsigned long start, unsigned long end,
 static int shared_policy_replace(struct shared_policy *sp, unsigned long start,
 				 unsigned long end, struct sp_node *new)
 {
-	struct sp_node *n, *new2 = NULL;
+	struct sp_node *n;
+	int ret = 0;
 
-restart:
-	spin_lock(&sp->lock);
+	mutex_lock(&sp->mutex);
 	n = sp_lookup(sp, start, end);
 	/* Take care of old policies in the same range. */
 	while (n && n->start < end) {
@@ -2109,16 +2307,14 @@ restart:
 		} else {
 			/* Old policy spanning whole new range. */
 			if (n->end > end) {
+				struct sp_node *new2;
+				new2 = sp_alloc(end, n->end, n->policy);
 				if (!new2) {
-					spin_unlock(&sp->lock);
-					new2 = sp_alloc(end, n->end, n->policy);
-					if (!new2)
-						return -ENOMEM;
-					goto restart;
+					ret = -ENOMEM;
+					goto out;
 				}
 				n->end = start;
 				sp_insert(sp, new2);
-				new2 = NULL;
 				break;
 			} else
 				n->end = start;
@@ -2129,12 +2325,9 @@ restart:
 	}
 	if (new)
 		sp_insert(sp, new);
-	spin_unlock(&sp->lock);
-	if (new2) {
-		mpol_put(new2->policy);
-		kmem_cache_free(sn_cache, new2);
-	}
-	return 0;
+out:
+	mutex_unlock(&sp->mutex);
+	return ret;
 }
 
 /**
@@ -2152,7 +2345,7 @@ void mpol_shared_policy_init(struct shared_policy *sp, struct mempolicy *mpol)
 	int ret;
 
 	sp->root = RB_ROOT;		/* empty tree == default mempolicy */
-	spin_lock_init(&sp->lock);
+	mutex_init(&sp->mutex);
 
 	if (mpol) {
 		struct vm_area_struct pvma;
@@ -2162,7 +2355,11 @@ void mpol_shared_policy_init(struct shared_policy *sp, struct mempolicy *mpol)
 		if (!scratch)
 			goto put_mpol;
 		/* contextualize the tmpfs mount point mempolicy */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+		new = mpol_new(mpol->mode, mpol->flags, &mpol->w.user_nodemask, default_nodeorder);
+#else
 		new = mpol_new(mpol->mode, mpol->flags, &mpol->w.user_nodemask);
+#endif
 		if (IS_ERR(new))
 			goto free_scratch; /* no valid nodemask intersection */
 
@@ -2206,7 +2403,7 @@ int mpol_set_shared_policy(struct shared_policy *info,
 	}
 	err = shared_policy_replace(info, vma->vm_pgoff, vma->vm_pgoff+sz, new);
 	if (err && new)
-		kmem_cache_free(sn_cache, new);
+		sp_free(new);
 	return err;
 }
 
@@ -2218,16 +2415,14 @@ void mpol_free_shared_policy(struct shared_policy *p)
 
 	if (!p->root.rb_node)
 		return;
-	spin_lock(&p->lock);
+	mutex_lock(&p->mutex);
 	next = rb_first(&p->root);
 	while (next) {
 		n = rb_entry(next, struct sp_node, nd);
 		next = rb_next(&n->nd);
-		rb_erase(&n->nd, &p->root);
-		mpol_put(n->policy);
-		kmem_cache_free(sn_cache, n);
+		sp_delete(p, n);
 	}
-	spin_unlock(&p->lock);
+	mutex_unlock(&p->mutex);
 }
 
 /* assumes fs == KERNEL_DS */
@@ -2269,14 +2464,28 @@ void __init numa_policy_init(void)
 	if (unlikely(nodes_empty(interleave_nodes)))
 		node_set(prefer, interleave_nodes);
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	/* This function setup the default mempolicy for swapper(PID == 0).
+	 * nodeorder 0 is the * default nodeorder.
+	 */
+	if (do_set_mempolicy(MPOL_BIND_ORDER, 0, &interleave_nodes, default_nodeorder))
+		printk(KERN_WARNING "numa_policy_init: Binding default nodeorder failed\n");
+#else
 	if (do_set_mempolicy(MPOL_INTERLEAVE, 0, &interleave_nodes))
 		printk("numa_policy_init: interleaving failed\n");
+#endif
 }
 
 /* Reset policy of current process to default */
 void numa_default_policy(void)
 {
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	/* nodeorder 0 is the default nodeorder */
+	extern int default_nodeorder;
+	do_set_mempolicy(MPOL_BIND_ORDER, 0, NULL, default_nodeorder);
+#else
 	do_set_mempolicy(MPOL_DEFAULT, 0, NULL);
+#endif
 }
 
 /*
@@ -2284,8 +2493,7 @@ void numa_default_policy(void)
  */
 
 /*
- * "local" is pseudo-policy:  MPOL_PREFERRED with MPOL_F_LOCAL flag
- * Used only for mpol_parse_str() and mpol_to_str()
+ * "local" is implemented internally by MPOL_PREFERRED with MPOL_F_LOCAL flag.
  */
 #define MPOL_LOCAL MPOL_MAX
 static const char * const policy_modes[] =
@@ -2294,34 +2502,30 @@ static const char * const policy_modes[] =
 	[MPOL_PREFERRED]  = "prefer",
 	[MPOL_BIND]       = "bind",
 	[MPOL_INTERLEAVE] = "interleave",
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	[MPOL_BIND_ORDER] = "bind_odrder",
+#endif
 	[MPOL_LOCAL]      = "local"
 };
 
 
 #ifdef CONFIG_TMPFS
 /**
- * mpol_parse_str - parse string to mempolicy
+ * mpol_parse_str - parse string to mempolicy, for tmpfs mpol mount option.
  * @str:  string containing mempolicy to parse
  * @mpol:  pointer to struct mempolicy pointer, returned on success.
- * @no_context:  flag whether to "contextualize" the mempolicy
+ * @unused:  redundant argument, to be removed later.
  *
  * Format of input:
  *	<mode>[=<flags>][:<nodelist>]
  *
- * if @no_context is true, save the input nodemask in w.user_nodemask in
- * the returned mempolicy.  This will be used to "clone" the mempolicy in
- * a specific context [cpuset] at a later time.  Used to parse tmpfs mpol
- * mount option.  Note that if 'static' or 'relative' mode flags were
- * specified, the input nodemask will already have been saved.  Saving
- * it again is redundant, but safe.
- *
  * On success, returns 0, else 1
  */
-int mpol_parse_str(char *str, struct mempolicy **mpol, int no_context)
+int mpol_parse_str(char *str, struct mempolicy **mpol, int unused)
 {
 	struct mempolicy *new = NULL;
 	unsigned short mode;
-	unsigned short uninitialized_var(mode_flags);
+	unsigned short mode_flags;
 	nodemask_t nodes;
 	char *nodelist = strchr(str, ':');
 	char *flags = strchr(str, '=');
@@ -2405,28 +2609,31 @@ int mpol_parse_str(char *str, struct mempolicy **mpol, int no_context)
 			goto out;
 	}
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	new = mpol_new(mode, mode_flags, &nodes, 0);
+#else
 	new = mpol_new(mode, mode_flags, &nodes);
+#endif
 	if (IS_ERR(new))
 		goto out;
 
-	if (no_context) {
-		/* save for contextualization */
-		new->w.user_nodemask = nodes;
-	} else {
-		int ret;
-		NODEMASK_SCRATCH(scratch);
-		if (scratch) {
-			task_lock(current);
-			ret = mpol_set_nodemask(new, &nodes, scratch);
-			task_unlock(current);
-		} else
-			ret = -ENOMEM;
-		NODEMASK_SCRATCH_FREE(scratch);
-		if (ret) {
-			mpol_put(new);
-			goto out;
-		}
-	}
+	/*
+	 * Save nodes for mpol_to_str() to show the tmpfs mount options
+	 * for /proc/mounts, /proc/pid/mounts and /proc/pid/mountinfo.
+	 */
+	if (mode != MPOL_PREFERRED)
+		new->v.nodes = nodes;
+	else if (nodelist)
+		new->v.preferred_node = first_node(nodes);
+	else
+		new->flags |= MPOL_F_LOCAL;
+
+	/*
+	 * Save nodes for contextualization: this will be used to "clone"
+	 * the mempolicy in a specific context [cpuset] at a later time.
+	 */
+	new->w.user_nodemask = nodes;
+
 	err = 0;
 
 out:
@@ -2446,13 +2653,13 @@ out:
  * @buffer:  to contain formatted mempolicy string
  * @maxlen:  length of @buffer
  * @pol:  pointer to mempolicy to be formatted
- * @no_context:  "context free" mempolicy - use nodemask in w.user_nodemask
+ * @unused:  redundant argument, to be removed later.
  *
  * Convert a mempolicy into a string.
  * Returns the number of characters in buffer (if positive)
  * or an error (negative)
  */
-int mpol_to_str(char *buffer, int maxlen, struct mempolicy *pol, int no_context)
+int mpol_to_str(char *buffer, int maxlen, struct mempolicy *pol, int unused)
 {
 	char *p = buffer;
 	int l;
@@ -2478,7 +2685,7 @@ int mpol_to_str(char *buffer, int maxlen, struct mempolicy *pol, int no_context)
 	case MPOL_PREFERRED:
 		nodes_clear(nodes);
 		if (flags & MPOL_F_LOCAL)
-			mode = MPOL_LOCAL;	/* pseudo-policy */
+			mode = MPOL_LOCAL;
 		else
 			node_set(pol->v.preferred_node, nodes);
 		break;
@@ -2486,14 +2693,17 @@ int mpol_to_str(char *buffer, int maxlen, struct mempolicy *pol, int no_context)
 	case MPOL_BIND:
 		/* Fall through */
 	case MPOL_INTERLEAVE:
-		if (no_context)
-			nodes = pol->w.user_nodemask;
-		else
-			nodes = pol->v.nodes;
+		nodes = pol->v.nodes;
 		break;
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	case MPOL_BIND_ORDER:
+		nodes_clear(nodes);
+		break;
+#endif
+
 	default:
-		BUG();
+		return -EINVAL;
 	}
 
 	l = strlen(policy_modes[mode]);
@@ -2516,6 +2726,11 @@ int mpol_to_str(char *buffer, int maxlen, struct mempolicy *pol, int no_context)
 		else if (flags & MPOL_F_RELATIVE_NODES)
 			p += snprintf(p, buffer + maxlen - p, "relative");
 	}
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	if (pol->mode == MPOL_BIND_ORDER)
+		p += sprintf(p, " %d", pol->v.nodeorder);
+#endif
 
 	if (!nodes_empty(nodes)) {
 		if (buffer + maxlen < p + 2)

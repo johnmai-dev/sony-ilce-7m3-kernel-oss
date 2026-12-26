@@ -1,3 +1,4 @@
+/* 2009-07-10: File changed by Sony Corporation */
 /*
  *  linux/drivers/char/mem.c
  *
@@ -26,6 +27,7 @@
 #include <linux/bootmem.h>
 #include <linux/splice.h>
 #include <linux/pfn.h>
+#include <linux/snsc_boot_time.h>
 
 #include <asm/uaccess.h>
 #include <asm/io.h>
@@ -324,9 +326,12 @@ static int mmap_mem(struct file *file, struct vm_area_struct *vma)
 			    vma->vm_start,
 			    vma->vm_pgoff,
 			    size,
-			    vma->vm_page_prot)) {
+			    vma->vm_page_prot | L_PTE_DIRTY)) {
 		return -EAGAIN;
 	}
+#ifdef CONFIG_SNSC_ENABLE_MMAP_HACK_FOR_DIRECT_IO_TEST
+ 	vma->vm_flags &= ~(VM_IO | VM_PFNMAP);
+#endif
 	return 0;
 }
 
@@ -728,7 +733,8 @@ static loff_t memory_lseek(struct file *file, loff_t offset, int orig)
 
 static int open_port(struct inode * inode, struct file * filp)
 {
-	return capable(CAP_SYS_RAWIO) ? 0 : -EPERM;
+  //	return capable(CAP_SYS_RAWIO) ? 0 : -EPERM;
+	return 0;
 }
 
 #define zero_lseek	null_lseek

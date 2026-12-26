@@ -249,3 +249,13 @@ config SYSV68_PARTITION
 	  partition table format used by Motorola Delta machines (using
 	  sysv68).
 	  Otherwise, say N.
+
+config EJ_SDM
+	bool "SDM partition table support"
+	default y if ARCH_EJ
+
+menu "SNSC Configurations"
+
+source "fs/partitions/Kconfig.snsc"
+
+endmenu

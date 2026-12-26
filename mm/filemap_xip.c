@@ -1,3 +1,4 @@
+/* 2012-08-01: File changed by Sony Corporation */
 /*
  *	linux/mm/filemap_xip.c
  *
@@ -218,7 +219,11 @@ retry:
  *
  * This function is derived from filemap_fault, but used for execute in place
  */
+#ifdef CONFIG_AXFS
+int xip_file_fault(struct vm_area_struct *vma, struct vm_fault *vmf)
+#else
 static int xip_file_fault(struct vm_area_struct *vma, struct vm_fault *vmf)
+#endif
 {
 	struct file *file = vma->vm_file;
 	struct address_space *mapping = file->f_mapping;
@@ -302,6 +307,9 @@ out:
 	}
 }
 
+#ifdef CONFIG_AXFS
+EXPORT_SYMBOL_GPL(xip_file_fault);
+#endif
 static const struct vm_operations_struct xip_file_vm_ops = {
 	.fault	= xip_file_fault,
 };

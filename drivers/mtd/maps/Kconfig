@@ -561,4 +561,8 @@ config MTD_LATCH_ADDR
 
           If compiled as a module, it will be called latch-addr-flash.
 
+config MTD_NE1
+	bool "ROM maped on NE1 Series"
+	depends on MTD && ARCH_NE1
+
 endmenu

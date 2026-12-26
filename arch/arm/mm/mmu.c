@@ -1,3 +1,4 @@
+/* 2011-07-08: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/mmu.c
  *
@@ -13,8 +14,12 @@
 #include <linux/init.h>
 #include <linux/mman.h>
 #include <linux/nodemask.h>
+#ifdef CONFIG_SNSC_DEBUG_PAGEALLOC_AND_POISONING
+#include <linux/page-debug-flags.h>
+#endif
 #include <linux/memblock.h>
 #include <linux/fs.h>
+#include <linux/slab.h>
 
 #include <asm/cputype.h>
 #include <asm/sections.h>
@@ -28,7 +33,8 @@
 
 #include <asm/mach/arch.h>
 #include <asm/mach/map.h>
-
+#include <asm/mach-types.h>
+#include <linux/bootmem.h>
 #include "mm.h"
 
 /*
@@ -218,6 +224,14 @@ static struct mem_type mem_types[] = {
 		.prot_sect	= PROT_SECT_DEVICE,
 		.domain		= DOMAIN_IO,
 	},
+#ifdef CONFIG_ARCH_EJ
+	[MT_DEVICE_SO] = {        /* Strongly ordered */
+		.prot_pte       = PROT_PTE_DEVICE | L_PTE_MT_UNCACHED,
+		.prot_l1        = PMD_TYPE_TABLE,
+		.prot_sect	= PROT_SECT_DEVICE,
+		.domain		= DOMAIN_IO,
+	},
+#endif
 	[MT_UNCACHED] = {
 		.prot_pte	= PROT_PTE_DEVICE,
 		.prot_l1	= PMD_TYPE_TABLE,
@@ -236,13 +250,21 @@ static struct mem_type mem_types[] = {
 		.prot_pte  = L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY |
 				L_PTE_RDONLY,
 		.prot_l1   = PMD_TYPE_TABLE,
+#ifdef CONFIG_EJ_USE_DOMAINS
+		.domain    = DOMAIN_KERNEL,
+#else
 		.domain    = DOMAIN_USER,
+#endif
 	},
 	[MT_HIGH_VECTORS] = {
 		.prot_pte  = L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY |
 				L_PTE_USER | L_PTE_RDONLY,
 		.prot_l1   = PMD_TYPE_TABLE,
+#ifdef CONFIG_EJ_USE_DOMAINS
+		.domain    = DOMAIN_KERNEL,
+#else
 		.domain    = DOMAIN_USER,
+#endif
 	},
 	[MT_MEMORY] = {
 		.prot_pte  = L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY,
@@ -261,6 +283,11 @@ static struct mem_type mem_types[] = {
 		.prot_sect = PMD_TYPE_SECT | PMD_SECT_AP_WRITE,
 		.domain    = DOMAIN_KERNEL,
 	},
+#ifdef CONFIG_ARCH_EJ
+	[MT_MEMORY_NC_XN] = {
+		/* will be setup in build_mem_type_table() */
+	},
+#endif
 	[MT_MEMORY_DTCM] = {
 		.prot_pte  = L_PTE_PRESENT | L_PTE_YOUNG | L_PTE_DIRTY |
 				L_PTE_XN,
@@ -273,6 +300,11 @@ static struct mem_type mem_types[] = {
 		.prot_l1   = PMD_TYPE_TABLE,
 		.domain    = DOMAIN_KERNEL,
 	},
+#ifdef CONFIG_ARM_MEMORY_INNERCACHED
+	[MT_MEMORY_INNERCACHED] = { /* Inner cacheable/Outer noncacheable */
+		/* will be setup in build_mem_type_table() */
+	},
+#endif
 };
 
 const struct mem_type *get_mem_type(unsigned int type)
@@ -280,6 +312,44 @@ const struct mem_type *get_mem_type(unsigned int type)
 	return type < ARRAY_SIZE(mem_types) ? &mem_types[type] : NULL;
 }
 EXPORT_SYMBOL(get_mem_type);
+
+#ifdef CONFIG_ARCH_EJ
+/* memtype of I/O device */
+unsigned int memtype_io = MT_DEVICE;
+static int __init setup_io_memtype(char *str)
+{
+	unsigned int n;
+
+	if (get_option(&str, &n) != 1) {
+		return 1;
+	}
+	if (!get_mem_type(n)) {
+		printk(KERN_ERR "ERROR: illegal mt_io:%u\n", n);
+		return 1;
+	}
+	memtype_io = n;
+	return 0;
+}
+early_param("mt_io", setup_io_memtype);
+
+/* memtype of uncached memory */
+unsigned int memtype_uc = MT_DEVICE;
+static int __init setup_uc_memtype(char *str)
+{
+	unsigned int n;
+
+	if (get_option(&str, &n) != 1) {
+		return 1;
+	}
+	if (!get_mem_type(n)) {
+		printk(KERN_ERR "ERROR: illegal mt_uc:%u\n", n);
+		return 1;
+	}
+	memtype_uc = n;
+	return 0;
+}
+early_param("mt_uc", setup_uc_memtype);
+#endif /* CONFIG_ARCH_EJ */
 
 /*
  * Adjust the PMD section entries according to the CPU in use.
@@ -353,6 +423,9 @@ static void __init build_mem_type_table(void)
 			mem_types[MT_DEVICE_NONSHARED].prot_sect |= PMD_SECT_XN;
 			mem_types[MT_DEVICE_CACHED].prot_sect |= PMD_SECT_XN;
 			mem_types[MT_DEVICE_WC].prot_sect |= PMD_SECT_XN;
+#ifdef CONFIG_ARCH_EJ
+			mem_types[MT_DEVICE_SO].prot_sect |= PMD_SECT_XN;
+#endif
 		}
 		if (cpu_arch >= CPU_ARCH_ARMv7 && (cr & CR_TRE)) {
 			/*
@@ -439,6 +512,10 @@ static void __init build_mem_type_table(void)
 			vecs_pgprot |= L_PTE_SHARED;
 			mem_types[MT_DEVICE_WC].prot_sect |= PMD_SECT_S;
 			mem_types[MT_DEVICE_WC].prot_pte |= L_PTE_SHARED;
+#ifdef CONFIG_ARCH_EJ
+			mem_types[MT_DEVICE_SO].prot_sect |= PMD_SECT_S;
+			mem_types[MT_DEVICE_SO].prot_pte |= L_PTE_SHARED;
+#endif
 			mem_types[MT_DEVICE_CACHED].prot_sect |= PMD_SECT_S;
 			mem_types[MT_DEVICE_CACHED].prot_pte |= L_PTE_SHARED;
 			mem_types[MT_MEMORY].prot_sect |= PMD_SECT_S;
@@ -467,7 +544,7 @@ static void __init build_mem_type_table(void)
 	}
 
 	for (i = 0; i < 16; i++) {
-		unsigned long v = pgprot_val(protection_map[i]);
+		pteval_t v = pgprot_val(protection_map[i]);
 		protection_map[i] = __pgprot(v | user_pgprot);
 	}
 
@@ -504,6 +581,34 @@ static void __init build_mem_type_table(void)
 		if (t->prot_sect)
 			t->prot_sect |= PMD_DOMAIN(t->domain);
 	}
+#ifdef CONFIG_ARCH_EJ
+	/* Setup MT_MEMORY_NC_XN */
+	mem_types[MT_MEMORY_NC_XN] = mem_types[MT_MEMORY_NONCACHED];
+	mem_types[MT_MEMORY_NC_XN].prot_pte |= L_PTE_XN;
+	mem_types[MT_MEMORY_NC_XN].prot_sect |= PMD_SECT_XN;
+#endif
+
+#ifdef CONFIG_ARM_MEMORY_INNERCACHED
+	/* Setup MT_MEMORY_INNERCACHED */
+	mem_types[MT_MEMORY_INNERCACHED] = mem_types[MT_MEMORY];
+
+	if (cpu_arch >= CPU_ARCH_ARMv7 && (cr & CR_TRE)) {
+		unsigned int prot_sect;
+
+		/* Support only section */
+		mem_types[MT_MEMORY_INNERCACHED].prot_l1  = 0;
+		mem_types[MT_MEMORY_INNERCACHED].prot_pte = 0;
+
+		/* Inner-cacheable Normal is XCB = 101 */
+		prot_sect = mem_types[MT_MEMORY_INNERCACHED].prot_sect;
+		prot_sect |=  PMD_SECT_TEX(1);
+		prot_sect &= ~PMD_SECT_CACHEABLE;
+		prot_sect |=  PMD_SECT_BUFFERED;
+		mem_types[MT_MEMORY_INNERCACHED].prot_sect = prot_sect;
+	} else {
+		pr_warn("MT_MEMORY_INNERCACHED is not supported\n");
+	}
+#endif
 }
 
 #ifdef CONFIG_ARM_DMA_MEM_BUFFERABLE
@@ -519,6 +624,49 @@ pgprot_t phys_mem_access_prot(struct file *file, unsigned long pfn,
 EXPORT_SYMBOL(phys_mem_access_prot);
 #endif
 
+#ifdef CONFIG_EJ_USE_DOMAINS
+static int domain_acc_enable;
+module_param_named(dac, domain_acc_enable, bool, S_IRUSR);
+
+void mm_domain_access(unsigned int domain_mask, int enable)
+{
+	int i;
+	unsigned int type, mask, clr, set, domain;
+	struct thread_info *thread;
+	unsigned long flags;
+
+	if (!domain_acc_enable)
+		return;
+
+	type = (enable) ? DOMAIN_CLIENT : DOMAIN_NOACCESS;
+	mask = DOMAIN_MASK;
+	clr = set = 0;
+	for (i = 0; i < NR_MMU_DOMAIN; i++) {
+		if (domain_mask & 1) {
+			clr |= mask;
+			set |= type;
+		}
+		domain_mask >>= 1;
+		mask <<= DOMAIN_BITS;
+		type <<= DOMAIN_BITS;
+	}
+
+	thread = current_thread_info();
+
+	local_irq_save(flags);
+	domain = thread->cpu_domain;
+	domain &= ~clr;
+	domain |= set;
+	thread->cpu_domain = domain;
+	__asm__ __volatile__(
+		"mcr	p15, 0, %0, c3, c0, 0\n"
+		"isb\n"
+		::"r"(domain):"memory");
+	local_irq_restore(flags);
+}
+EXPORT_SYMBOL(mm_domain_access);
+#endif /* CONFIG_EJ_USE_DOMAINS */
+
 #define vectors_base()	(vectors_high() ? 0xffff0000 : 0)
 
 static void __init *early_alloc(unsigned long sz)
@@ -530,17 +678,43 @@ static void __init *early_alloc(unsigned long sz)
 
 static pte_t * __init early_pte_alloc(pmd_t *pmd, unsigned long addr, unsigned long prot)
 {
+	pte_t * pte;
+
 	if (pmd_none(*pmd)) {
-		pte_t *pte = early_alloc(PTE_HWTABLE_OFF + PTE_HWTABLE_SIZE);
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+		if (system_state == SYSTEM_RUNNING) {
+			pte = kmalloc((LINUX_PTE_OFFSET
+#ifdef CONFIG_ARCH_EJ
+				       + PTRS_PER_PTE) * sizeof(pte_t), PGALLOC_GFP);
+#else
+				       + PTRS_PER_PTE) * sizeof(pte_t), GFP_KERNEL);
+#endif
+
+			if (!pte) {
+				panic("Out of memory when allocating pte entry");
+			}
+		} else {
+			pte = early_alloc((LINUX_PTE_OFFSET
+					       + PTRS_PER_PTE) * sizeof(pte_t));
+		}
+#else
+		pte = early_alloc(PTE_HWTABLE_OFF + PTE_HWTABLE_SIZE);
+#endif
 		__pmd_populate(pmd, __pa(pte), prot);
 	}
 	BUG_ON(pmd_bad(*pmd));
 	return pte_offset_kernel(pmd, addr);
 }
 
+#ifdef CONFIG_MEMORY_HOTPLUG
+static void __init_refok alloc_init_pte(pmd_t *pmd, unsigned long addr,
+				  unsigned long end, unsigned long pfn,
+				  const struct mem_type *type)
+#else
 static void __init alloc_init_pte(pmd_t *pmd, unsigned long addr,
 				  unsigned long end, unsigned long pfn,
 				  const struct mem_type *type)
+#endif
 {
 	pte_t *pte = early_pte_alloc(pmd, addr, type->prot_l1);
 	do {
@@ -549,9 +723,15 @@ static void __init alloc_init_pte(pmd_t *pmd, unsigned long addr,
 	} while (pte++, addr += PAGE_SIZE, addr != end);
 }
 
+#ifdef CONFIG_MEMORY_HOTPLUG
+static void __mhp_init alloc_init_section(pud_t *pud, unsigned long addr,
+				      unsigned long end, phys_addr_t phys,
+				      const struct mem_type *type)
+#else
 static void __init alloc_init_section(pud_t *pud, unsigned long addr,
 				      unsigned long end, phys_addr_t phys,
 				      const struct mem_type *type)
+#endif
 {
 	pmd_t *pmd = pmd_offset(pud, addr);
 
@@ -564,8 +744,19 @@ static void __init alloc_init_section(pud_t *pud, unsigned long addr,
 	if (((addr | end | phys) & ~SECTION_MASK) == 0) {
 		pmd_t *p = pmd;
 
+#ifdef CONFIG_SNSC_CORRECT_PMD_CALCULATION_WHEN_AFE_IS_ENABLED
+		/*
+		 * Adjust pmd using those bits in addr between
+		 * SECTION_SHIFT and PMD_SHIFT.
+		 *
+		 * For SECTION_SHIFT = 20 and PMD_SHIFT = 22, bit 20 and
+		 * bit 21 are used.
+		 */
+		pmd += (addr & ~PMD_MASK) >> SECTION_SHIFT;
+#else
 		if (addr & SECTION_SIZE)
 			pmd++;
+#endif
 
 		do {
 			*pmd = __pmd(phys | type->prot_sect);
@@ -595,8 +786,13 @@ static void alloc_init_pud(pgd_t *pgd, unsigned long addr, unsigned long end,
 	} while (pud++, addr = next, addr != end);
 }
 
+#ifdef CONFIG_MEMORY_HOTPLUG
+static void __mhp_init create_36bit_mapping(struct map_desc *md,
+					const struct mem_type *type)
+#else
 static void __init create_36bit_mapping(struct map_desc *md,
 					const struct mem_type *type)
+#endif
 {
 	unsigned long addr, length, end;
 	phys_addr_t phys;
@@ -662,7 +858,11 @@ static void __init create_36bit_mapping(struct map_desc *md,
  * offsets, and we take full advantage of sections and
  * supersections.
  */
-static void __init create_mapping(struct map_desc *md)
+#ifdef CONFIG_MEMORY_HOTPLUG
+void __mhp_init create_mapping(struct map_desc *md)
+#else
+void __init create_mapping(struct map_desc *md)
+#endif
 {
 	unsigned long addr, length, end;
 	phys_addr_t phys;
@@ -677,7 +877,12 @@ static void __init create_mapping(struct map_desc *md)
 	}
 
 	if ((md->type == MT_DEVICE || md->type == MT_ROM) &&
-	    md->virtual >= PAGE_OFFSET && md->virtual < VMALLOC_END) {
+#ifdef CONFIG_ARCH_EJ
+	    md->virtual >= VMALLOC_START && md->virtual < VMALLOC_END &&
+#else
+	    md->virtual >= PAGE_OFFSET && md->virtual < VMALLOC_END &&
+#endif
+	    !is_ext_reserved_area(__pfn_to_phys((u64)md->pfn))) {
 		printk(KERN_WARNING "BUG: mapping for 0x%08llx"
 		       " at 0x%08lx overlaps vmalloc space\n",
 		       (long long)__pfn_to_phys((u64)md->pfn), md->virtual);
@@ -706,6 +911,23 @@ static void __init create_mapping(struct map_desc *md)
 
 	pgd = pgd_offset_k(addr);
 	end = addr + length;
+#ifdef CONFIG_EJ_USE_SUPERSECTION
+	if (!type->domain && !((addr | end | phys) & ~SUPERSECTION_MASK)) {
+		do {
+			pmd_t *pmd = pmd_offset(pgd, addr);
+			int i;
+
+			for (i = 0; i < 16; i++)
+				*pmd++ = __pmd(phys | type->prot_sect | PMD_SECT_SUPER);
+			flush_pmd_entry(pmd - 16);
+			flush_pmd_entry(pmd - 8);
+			addr += SUPERSECTION_SIZE;
+			phys += SUPERSECTION_SIZE;
+			pgd += SUPERSECTION_SIZE >> PGDIR_SHIFT;
+		} while (addr != end);
+		return;
+	}
+#endif /* CONFIG_EJ_USE_SUPERSECTION */
 	do {
 		unsigned long next = pgd_addr_end(addr, end);
 
@@ -715,6 +937,331 @@ static void __init create_mapping(struct map_desc *md)
 		addr = next;
 	} while (pgd++, addr != end);
 }
+
+#ifdef CONFIG_EJ_USE_SUPERSECTION
+/*
+ * Change a SuperSection into 16 Sections
+ */
+void __init change_super_into_sect(struct map_desc *md)
+{
+	unsigned long addr, val;
+	pgd_t *pgd;
+	pmd_t *pmd, *p;
+	int i;
+
+	addr = md->virtual & SUPERSECTION_MASK;
+
+	pgd = pgd_offset_k(addr);
+	pmd = pmd_offset(pgd, addr);
+	val = pmd_val(*pmd);
+	if ((val & PMD_TYPE_MASK) == PMD_TYPE_SECT
+	    && (val & PMD_SECT_SUPER)) {
+		/* Change a SuperSection to 16 Sections. */
+		p = pmd;
+		val &= ~PMD_SECT_SUPER;
+		for (i = 0; i < 16; i++) {
+			*pmd++ = val;
+			val += SECTION_SIZE;
+		}
+		flush_pmd_range(p, pmd);
+	}
+}
+#endif /* CONFIG_EJ_USE_SUPERSECTION */
+
+#ifdef CONFIG_SNSC_SUPPORT_4KB_MAPPING
+static int use_4kb_mapping;
+
+static int __init early_use_4kb_mapping(char *_unused)
+{
+	use_4kb_mapping = 1;
+	return 0;
+}
+
+early_param("use_4kb_mapping", early_use_4kb_mapping);
+
+#ifdef CONFIG_MEMORY_HOTPLUG
+static void __mhp_init change_init_pte(pmd_t *pmd, unsigned long addr,
+				   unsigned long end, unsigned long pfn)
+#else
+static void __init change_init_pte(pmd_t *pmd, unsigned long addr,
+				   unsigned long end, unsigned long pfn)
+#endif
+{
+	pte_t *pte_base, *pte;
+	int pmd_is_table = ((pmd_val(*pmd) & PMD_TYPE_MASK) == PMD_TYPE_TABLE);
+
+	/*
+	 * If pmd type is table, that means we have alread changed the pmd
+	 * entry, and we should not alloc pte any more.
+	 */
+	if (!pmd_is_table) {
+		if (system_state == SYSTEM_RUNNING) {
+			pte_base = kmalloc((LINUX_PTE_OFFSET
+					    + PTRS_PER_PTE) * sizeof(pte_t),
+					   GFP_KERNEL);
+			if (!pte_base)
+				panic("Out of memory when allocating pte entry");
+		} else
+			pte_base = alloc_bootmem_low_pages((LINUX_PTE_OFFSET
+							    + PTRS_PER_PTE)
+							   * sizeof(pte_t));
+	} else {
+		pte_base = __va(pmd_val(*pmd) & PMD_TABLE_BASE_ADDRESS_MASK);
+	}
+
+	pte = pte_base + pte_index(addr);
+	do {
+		set_pte_ext(pte, pfn_pte(pfn, __pgprot(PAGE_KERNEL_EXEC)), 0);
+		pfn++;
+	} while (pte++, addr += PAGE_SIZE, addr != end);
+
+	if (!pmd_is_table)
+		__pmd_populate(pmd, __pa(pte_base), _PAGE_KERNEL_TABLE);
+}
+
+#ifdef CONFIG_SNSC_SUPPORT_4KB_MAPPING
+/*
+ * Change memory mapping to 4KB page for debugging.
+ */
+#ifdef CONFIG_MEMORY_HOTPLUG
+void __mhp_init change_mapping(struct map_desc *md)
+#else
+void __init change_mapping(struct map_desc *md)
+#endif
+{
+	unsigned long phys, addr, length, end;
+	const struct mem_type *type;
+	pgd_t *pgd;
+
+	if (!use_4kb_mapping)
+		return;
+
+	type = &mem_types[md->type];
+
+	addr = md->virtual & PAGE_MASK;
+	phys = (unsigned long)__pfn_to_phys(md->pfn);
+	length = PAGE_ALIGN(md->length + (md->virtual & ~PAGE_MASK));
+
+	pgd = pgd_offset_k(addr);
+	end = addr + length;
+	do {
+		unsigned long next = pgd_addr_end(addr, end);
+		pmd_t *pmd = pmd_offset(pgd, addr);
+
+		change_init_pte(pmd, addr, next, __phys_to_pfn(phys));
+
+		phys += next - addr;
+		addr = next;
+	} while (pgd++, addr != end);
+}
+#endif /* CONFIG_SNSC_USE_4KB_MAPPING */
+
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+/*
+ * Unmap/map guard page in the kernel stack
+ */
+static int use_unmap_stack;
+
+static int __init early_unmap_stack(char *__unused)
+{
+	use_4kb_mapping = 1;
+	use_unmap_stack = 1;
+	return 0;
+}
+
+early_param("unmap_stack", early_unmap_stack);
+
+static int do_unmap_stack(unsigned long addr)
+{
+	if (!use_unmap_stack)
+		return 0;
+
+	if ((addr < PAGE_OFFSET) || (addr >= (unsigned long)high_memory))
+		return 0;
+
+	return 1;
+}
+
+int fault_on_stack(unsigned long addr)
+{
+	if (do_unmap_stack(addr)) {
+		unsigned long stack;
+
+		stack = (unsigned long)current_stack_page();
+		if (calc_stack_size(addr) == DEF_STACK_SIZE)
+			addr &= ~(DEF_STACK_SIZE - 1);
+		else
+			addr &= ~(ALT_STACK_SIZE - 1);
+
+		if (addr == stack)
+			return 1;
+	}
+	return 0;
+}
+
+static void __change_addr(unsigned long addr, pgprot_t prot)
+{
+	pgd_t *pgd;
+	pmd_t *pmd;
+	pte_t *pte;
+
+	pgd = pgd_offset_k(addr);
+	pmd = pmd_offset(pgd, addr);
+	pte = pte_offset_kernel(pmd, addr);
+	set_pte_ext(pte, pfn_pte(pte_pfn(*pte), prot), 0);
+}
+
+static void notrace change_addr_atomic(unsigned long addr, pgprot_t prot)
+{
+	__change_addr(addr, prot);
+	local_flush_tlb_kernel_page(addr);
+}
+
+void notrace map_addr_atomic(unsigned long addr)
+{
+	if (do_unmap_stack(addr))
+		change_addr_atomic(addr, __pgprot(PAGE_KERNEL_EXEC));
+}
+
+static void change_addr(unsigned long addr, pgprot_t prot)
+{
+	__change_addr(addr, prot);
+	flush_tlb_kernel_page(addr);
+}
+
+void map_addr(unsigned long addr)
+{
+	if (do_unmap_stack(addr))
+		change_addr(addr, __pgprot(PAGE_KERNEL_EXEC));
+}
+
+void unmap_addr(unsigned long addr)
+{
+	if (do_unmap_stack(addr))
+		change_addr(addr, __pgprot(0));
+}
+#endif
+#endif
+
+#ifdef CONFIG_SNSC_DEBUG_PAGEALLOC_AND_POISONING
+static inline void set_page_poison(struct page *page)
+{
+	__set_bit(PAGE_DEBUG_FLAG_POISON, &page->debug_flags);
+}
+
+static inline void clear_page_poison(struct page *page)
+{
+	__clear_bit(PAGE_DEBUG_FLAG_POISON, &page->debug_flags);
+}
+
+static inline bool page_poison(struct page *page)
+{
+	return test_bit(PAGE_DEBUG_FLAG_POISON, &page->debug_flags);
+}
+
+static bool single_bit_flip(unsigned char a, unsigned char b)
+{
+	unsigned char error = a ^ b;
+
+	return error && !(error & (error - 1));
+}
+
+static void check_poison_mem(unsigned char *mem, size_t bytes,
+                             struct page *page)
+{
+	unsigned char *start;
+	unsigned char *end;
+
+	for (start = mem; start < mem + bytes; start++) {
+		if (*start != PAGE_POISON)
+			break;
+	}
+	if (start == mem + bytes)
+		return;
+
+	for (end = mem + bytes - 1; end > start; end--) {
+		if (*end != PAGE_POISON)
+			break;
+	}
+
+	if (!printk_ratelimit())
+		return;
+	else if (start == end && single_bit_flip(*start, PAGE_POISON))
+		printk(KERN_ERR "pagealloc: single bit error"
+				" (poison=0x%x)\n", PAGE_POISON);
+	else
+		printk(KERN_ERR "pagealloc: memory corruption"
+				" (poison=0x%x)\n", PAGE_POISON);
+
+	print_hex_dump(KERN_ERR, "", DUMP_PREFIX_ADDRESS, 16, 1, start,
+			end - start + 1, 1);
+	dump_stack();
+
+	dump_page_event(page);
+
+#ifdef CONFIG_SNSC_PAGE_POISONING_PANIC_ON_CORRUPTION
+	panic("Memory corruption detected");
+#endif
+}
+#endif
+
+#if defined(CONFIG_DEBUG_PAGEALLOC) && !defined(CONFIG_PAGE_POISONING)
+static void __change_addr(unsigned long addr, pgprot_t prot)
+{
+	pgd_t *pgd;
+	pmd_t *pmd;
+	pte_t *pte;
+
+	pgd = pgd_offset_k(addr);
+	pmd = pmd_offset(pgd, addr);
+	pte = pte_offset_kernel(pmd, addr);
+	set_pte_ext(pte, pfn_pte(pte_pfn(*pte), prot), 0);
+}
+
+static void change_addr(unsigned long addr, pgprot_t prot)
+{
+	__change_addr(addr, prot);
+	flush_tlb_kernel_page(addr);
+}
+
+void kernel_map_pages(struct page *page, int numpages, int enable)
+{
+	unsigned long addr;
+	int i;
+
+	if (!use_4kb_mapping)
+		return;
+
+	if (PageHighMem(page))
+		return;
+
+	if (!enable)
+		debug_check_no_locks_freed((void *)addr, numpages * PAGE_SIZE);
+
+	if (!debug_pagealloc_enabled)
+		return;
+
+	for (i = 0; i < numpages; i++, addr += PAGE_SIZE, page++) {
+		addr = (unsigned long)page_address(page);
+		if (enable) {
+			change_addr(addr, __pgprot(PAGE_KERNEL_EXEC));
+#ifdef CONFIG_SNSC_DEBUG_PAGEALLOC_AND_POISONING
+			if (page_poison(page)) {
+				check_poison_mem((void *)addr, PAGE_SIZE, page);
+				clear_page_poison(page);
+			}
+#endif
+		} else {
+#ifdef CONFIG_SNSC_DEBUG_PAGEALLOC_AND_POISONING
+			set_page_poison(page);
+			memset((void *)addr, PAGE_POISON, PAGE_SIZE);
+#endif
+			change_addr(addr, __pgprot(0));
+		}
+	}
+
+}
+#endif
 
 /*
  * Create the architecture specific mappings
@@ -863,8 +1410,12 @@ static inline void prepare_page_table(void)
 	/*
 	 * Clear out all the mappings below the kernel image.
 	 */
+#if MODULES_VADDR < PAGE_OFFSET
 	for (addr = 0; addr < MODULES_VADDR; addr += PGDIR_SIZE)
 		pmd_clear(pmd_off_k(addr));
+#else
+	addr = 0;
+#endif
 
 #ifdef CONFIG_XIP_KERNEL
 	/* The XIP kernel is mapped in the module area -- skip over it */
@@ -890,23 +1441,107 @@ static inline void prepare_page_table(void)
 }
 
 /*
- * Reserve the special regions of memory
+ * Reserve the various regions of node 0
  */
-void __init arm_mm_memblock_reserve(void)
+void __init reserve_node_zero(pg_data_t *pgdat)
 {
+	unsigned long res_size = 0;
+
+	/*
+	 * Register the kernel text and data with bootmem.
+	 * Note that this can only be in node 0.
+	 */
+#ifdef CONFIG_XIP_KERNEL
+	reserve_bootmem_node(pgdat, __pa(_data), _end - _data,
+			BOOTMEM_DEFAULT);
+#else
+	reserve_bootmem_node(pgdat, __pa(_stext), _end - _stext,
+			BOOTMEM_DEFAULT);
+#endif
+
 	/*
 	 * Reserve the page tables.  These are already in use,
 	 * and can only be in node 0.
 	 */
-	memblock_reserve(__pa(swapper_pg_dir), PTRS_PER_PGD * sizeof(pgd_t));
+	reserve_bootmem_node(pgdat, __pa(swapper_pg_dir),
+			     PTRS_PER_PGD * sizeof(pgd_t), BOOTMEM_DEFAULT);
+#ifdef CONFIG_EJ_STATIC_VECTOR_PAGE
+	reserve_bootmem_node(pgdat, __pa(top_pmd_page), sizeof top_pmd_page,
+			     BOOTMEM_DEFAULT);
+	reserve_bootmem_node(pgdat, __pa(vector_page), sizeof vector_page,
+			     BOOTMEM_DEFAULT);
+#endif /* CONFIG_EJ_STATIC_VECTOR_PAGE */
+
+	/*
+	 * Hmm... This should go elsewhere, but we really really need to
+	 * stop things allocating the low memory; ideally we need a better
+	 * implementation of GFP_DMA which does not assume that DMA-able
+	 * memory starts at zero.
+	 */
+	if (machine_is_integrator() || machine_is_cintegrator())
+		res_size = __pa(swapper_pg_dir) - PHYS_OFFSET;
+
+	/*
+	 * These should likewise go elsewhere.  They pre-reserve the
+	 * screen memory region at the start of main system memory.
+	 */
+	if (machine_is_edb7211())
+		res_size = 0x00020000;
+	if (machine_is_p720t())
+		res_size = 0x00014000;
+
+	/* H1940, RX3715 and RX1950 need to reserve this for suspend */
+
+	if (machine_is_h1940() || machine_is_rx3715()
+		|| machine_is_rx1950()) {
+		reserve_bootmem_node(pgdat, 0x30003000, 0x1000,
+				BOOTMEM_DEFAULT);
+		reserve_bootmem_node(pgdat, 0x30081000, 0x1000,
+				BOOTMEM_DEFAULT);
+	}
+
+	if (machine_is_palmld() || machine_is_palmtx()) {
+		reserve_bootmem_node(pgdat, 0xa0000000, 0x1000,
+				BOOTMEM_EXCLUSIVE);
+		reserve_bootmem_node(pgdat, 0xa0200000, 0x1000,
+				BOOTMEM_EXCLUSIVE);
+	}
+
+	if (machine_is_treo680() || machine_is_centro()) {
+		reserve_bootmem_node(pgdat, 0xa0000000, 0x1000,
+				BOOTMEM_EXCLUSIVE);
+		reserve_bootmem_node(pgdat, 0xa2000000, 0x1000,
+				BOOTMEM_EXCLUSIVE);
+	}
+
+	if (machine_is_palmt5())
+		reserve_bootmem_node(pgdat, 0xa0200000, 0x1000,
+				BOOTMEM_EXCLUSIVE);
+
+	/*
+	 * U300 - This platform family can share physical memory
+	 * between two ARM cpus, one running Linux and the other
+	 * running another OS.
+	 */
+	if (machine_is_u300()) {
+#ifdef CONFIG_MACH_U300_SINGLE_RAM
+#if ((CONFIG_MACH_U300_ACCESS_MEM_SIZE & 1) == 1) &&	\
+	CONFIG_MACH_U300_2MB_ALIGNMENT_FIX
+		res_size = 0x00100000;
+#endif
+#endif
+	}
 
 #ifdef CONFIG_SA1111
 	/*
 	 * Because of the SA1111 DMA bug, we want to preserve our
 	 * precious DMA-able memory...
 	 */
-	memblock_reserve(PHYS_OFFSET, __pa(swapper_pg_dir) - PHYS_OFFSET);
+	res_size = __pa(swapper_pg_dir) - PHYS_OFFSET;
 #endif
+	if (res_size)
+		reserve_bootmem_node(pgdat, PHYS_OFFSET, res_size,
+				BOOTMEM_DEFAULT);
 }
 
 /*
@@ -924,10 +1559,20 @@ static void __init devicemaps_init(struct machine_desc *mdesc)
 	/*
 	 * Allocate the vector page early.
 	 */
+#ifdef CONFIG_EJ_STATIC_VECTOR_PAGE
+	vectors_page = vector_page;
+	memset(vector_page, 0, sizeof vector_page);
+#else
 	vectors_page = early_alloc(PAGE_SIZE);
+#endif /* CONFIG_EJ_STATIC_VECTOR_PAGE */
 
 	for (addr = VMALLOC_END; addr; addr += PGDIR_SIZE)
 		pmd_clear(pmd_off_k(addr));
+
+#ifdef CONFIG_EJ_STATIC_VECTOR_PAGE
+	memset(top_pmd_page, 0, sizeof top_pmd_page);
+	__pmd_populate(pmd_off_k(0xffff0000), __pa(top_pmd_page), mem_types[MT_HIGH_VECTORS].prot_l1);
+#endif /* CONFIG_EJ_STATIC_VECTOR_PAGE */
 
 	/*
 	 * Map the kernel if it is XIP.

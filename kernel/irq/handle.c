@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/kernel/irq/handle.c
  *
@@ -17,8 +18,12 @@
 #include <linux/kernel_stat.h>
 
 #include <trace/events/irq.h>
+#include <trace/irq.h>
 
 #include "internals.h"
+
+DEFINE_TRACE(irq_entry);
+DEFINE_TRACE(irq_exit);
 
 /**
  * handle_bad_irq - handle spurious and unhandled irqs
@@ -117,7 +122,9 @@ irqreturn_t
 handle_irq_event_percpu(struct irq_desc *desc, struct irqaction *action)
 {
 	irqreturn_t retval = IRQ_NONE;
-	unsigned int random = 0, irq = desc->irq_data.irq;
+	unsigned int flags = 0, irq = desc->irq_data.irq;
+
+	trace_irq_entry(irq, NULL, action);
 
 	do {
 		irqreturn_t res;
@@ -145,7 +152,7 @@ handle_irq_event_percpu(struct irq_desc *desc, struct irqaction *action)
 
 			/* Fall through to add to randomness */
 		case IRQ_HANDLED:
-			random |= action->flags;
+			flags |= action->flags;
 			break;
 
 		default:
@@ -156,11 +163,16 @@ handle_irq_event_percpu(struct irq_desc *desc, struct irqaction *action)
 		action = action->next;
 	} while (action);
 
-	if (random & IRQF_SAMPLE_RANDOM)
-		add_interrupt_randomness(irq);
+#ifndef CONFIG_PREEMPT_RT_FULL
+	/* FIXME: Can we unbreak that ? */
+	add_interrupt_randomness(irq, flags);
+#endif
 
 	if (!noirqdebug)
 		note_interrupt(irq, desc, retval);
+
+	trace_irq_exit(retval);
+
 	return retval;
 }
 

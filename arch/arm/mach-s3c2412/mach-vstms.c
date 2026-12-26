@@ -1,3 +1,4 @@
+/* 2011-11-05: File changed by Sony Corporation */
 /* linux/arch/arm/mach-s3c2412/mach-vstms.c
  *
  * (C) 2006 Thomas Gleixner <tglx@linutronix.de>
@@ -137,6 +138,7 @@ static void __init vstms_fixup(struct machine_desc *desc,
 		mi->nr_banks=1;
 		mi->bank[0].start = 0x30000000;
 		mi->bank[0].size = SZ_64M;
+		mi->bank[0].node = 0;
 	}
 }
 

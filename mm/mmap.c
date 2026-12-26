@@ -1,3 +1,4 @@
+/* 2009-09-19: File changed by Sony Corporation */
 /*
  * mm/mmap.c
  *
@@ -109,11 +110,19 @@ struct percpu_counter vm_committed_as ____cacheline_aligned_in_smp;
  * Note this is a helper function intended to be used by LSMs which
  * wish to use this logic.
  */
+#ifdef CONFIG_SNSC_DEBUG_PROFILE_HEAP
+extern void profile_heap_record(unsigned long type, unsigned long req_pages);
+#endif
+
 int __vm_enough_memory(struct mm_struct *mm, long pages, int cap_sys_admin)
 {
 	unsigned long free, allowed;
 
 	vm_acct_memory(pages);
+
+#ifdef CONFIG_SNSC_DEBUG_PROFILE_HEAP
+	profile_heap_record(1, (unsigned long) pages);
+#endif
 
 	/*
 	 * Sometimes we want to use more memory than we have
@@ -1017,6 +1026,10 @@ unsigned long do_mmap_pgoff(struct file *file, unsigned long addr,
 
 	inode = file ? file->f_path.dentry->d_inode : NULL;
 
+#ifdef CONFIG_UNIPAGE
+	if ((flags & MAP_TYPE) == MAP_PRIVATE || !file)
+		vm_flags |= VM_MERGEABLE;
+#endif
 	if (file) {
 		switch (flags & MAP_TYPE) {
 		case MAP_SHARED:
@@ -1581,7 +1594,7 @@ struct vm_area_struct *find_vma(struct mm_struct *mm, unsigned long addr)
 	if (mm) {
 		/* Check the cache first. */
 		/* (Cache hit rate is typically around 35%.) */
-		vma = mm->mmap_cache;
+		vma = ACCESS_ONCE(mm->mmap_cache);
 		if (!(vma && vma->vm_end > addr && vma->vm_start <= addr)) {
 			struct rb_node * rb_node;
 

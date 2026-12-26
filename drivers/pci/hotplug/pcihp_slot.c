@@ -199,6 +199,10 @@ static int pci_set_payload(struct pci_dev *dev)
        return 0;
 }
 
+void __attribute__ ((weak)) pcibios_configure_slot(struct pci_dev *dev)
+{
+}
+
 void pci_configure_slot(struct pci_dev *dev)
 {
 	struct pci_dev *cdev;
@@ -217,11 +221,13 @@ void pci_configure_slot(struct pci_dev *dev)
 	memset(&hpp, 0, sizeof(hpp));
 	ret = pci_get_hp_params(dev, &hpp);
 	if (ret)
-		dev_warn(&dev->dev, "no hotplug settings from platform\n");
+		dev_info(&dev->dev, "no hotplug settings from platform\n");
 
 	program_hpp_type2(dev, hpp.t2);
 	program_hpp_type1(dev, hpp.t1);
 	program_hpp_type0(dev, hpp.t0);
+
+	pcibios_configure_slot(dev);
 
 	if (dev->subordinate) {
 		list_for_each_entry(cdev, &dev->subordinate->devices,

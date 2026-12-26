@@ -67,6 +67,12 @@
 #include "scsi_priv.h"
 #include "scsi_logging.h"
 
+#if (defined(CONFIG_SCSI_SONY_EXT))
+#include <linux/version.h>
+#include <linux/usb/gcore/usb_event.h>
+#include <scsi/scsi_sony_ext.h>
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/scsi.h>
 
@@ -1298,6 +1304,461 @@ struct scsi_device *scsi_device_lookup(struct Scsi_Host *shost,
 }
 EXPORT_SYMBOL(scsi_device_lookup);
 
+/* [USB_SONY_EXT] define character device node. */
+#if (defined(CONFIG_SCSI_SONY_EXT))
+/* function prototypes. */
+/*! open node to use extended ioctl. */
+static int scsi_sony_ext_open(struct inode *inode, struct file *filp);
+static int scsi_sony_ext_release(struct inode *inode, struct file *filp);
+static long scsi_sony_ext_ioctl(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg
+);
+
+/*! sonymisc character device fops.
+    only support ioctl.
+*/
+static struct file_operations scsi_sony_ext_fops=
+{
+	.owner=		THIS_MODULE,
+	.open=		scsi_sony_ext_open,
+	.release=	scsi_sony_ext_release,
+	.unlocked_ioctl = scsi_sony_ext_ioctl,
+};
+
+/*! sonymisc character device definition.
+*/
+struct scsi_sony_ext scsi_sony_ext_common=
+{
+	.flags=0,	/* only one process can open this character device. */
+};
+
+
+/*! Open handler to obtain event handle.
+*/
+static int scsi_sony_ext_open(struct inode *inode, struct file *filp)
+{
+	PRINTK_SONY_EXT("Called.\n");
+    /* Only one process can open. */
+	if (test_and_set_bit
+		(SCSI_SONY_EXT_EXCLUSIVE_OPEN
+		,&(scsi_sony_ext_common.flags)
+		)!=0) {
+		/* another process still open. */
+		PRINTK_SONY_EXT("Another process still open.\n");
+		return(-EBUSY);
+	}
+	/* nothing to do at open method. */
+
+	PRINTK_SONY_EXT("Success.\n");
+	return(0);
+}
+
+static int scsi_sony_ext_release(struct inode *inode, struct file *filp)
+{
+	struct scsi_sony_ext	*sony_ext;
+
+	PRINTK_SONY_EXT("Called.\n");
+
+	sony_ext=&scsi_sony_ext_common;
+	
+    /* Clear flags open flag. */
+	clear_bit(
+		SCSI_SONY_EXT_EXCLUSIVE_OPEN
+		,&(sony_ext->flags)
+	);
+	/* Always success. */
+	return 0;
+}
+
+/*! Probe and establish event path to "usb event".
+*/
+static int scsi_sony_ext_ioctl_probe(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	int									res;
+	struct scsi_sony_ext				*sony_ext;
+	struct scsi_sony_ext_probe_info		tmp_info;
+
+	PRINTK_SONY_EXT("Called. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+
+	sony_ext=&scsi_sony_ext_common;
+
+	/* Copy structure from user space to kernel space. */
+	res=copy_from_user(&tmp_info,(__user void*)(arg), sizeof(tmp_info));
+	if (res!=0) {
+		/* Maybe invalid pointer. */
+		/* NOTE: We will not distinguish -EINVAL or -EFAULT. */
+		PRINTK_SONY_EXT("Fail to copy_from_user(). res=%d.\n",res);
+		return -EINVAL;
+	}
+	if (tmp_info.hndl==SCSI_SONY_EXT_EVENT_HANDLE_INVALID) {
+		/* Invalid handle. */
+		PRINTK_SONY_EXT("Invalid handle.\n");
+		return -EINVAL;
+	}
+
+	/* Grab semaphore. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. Maybe interrupted. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		res=-EINTR;
+		goto exit_sem_eintr;
+	}
+	/* Test handle is already registerd. */
+	if (sony_ext->event_callbacks.hndl!=SCSI_SONY_EXT_EVENT_HANDLE_INVALID) {
+		/* Already registerd. */
+		PRINTK_SONY_EXT("Already probed. res=%d.\n",res);
+		res=-EBUSY;
+		goto exit_ebusy;
+	}
+	/* Copy all structure members. */
+	memcpy(&(sony_ext->event_callbacks),&tmp_info,sizeof(sony_ext->event_callbacks));
+exit_ebusy:;
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+exit_sem_eintr:;
+	return(res);
+}
+
+/*! Remove event path to "usb event".
+*/
+static int scsi_sony_ext_ioctl_remove(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	int								res;
+	struct scsi_sony_ext	*sony_ext;
+
+	PRINTK_SONY_EXT("Called. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+
+	sony_ext=&scsi_sony_ext_common;
+
+	/* Grab semaphore. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. Maybe interrupted. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		res=-EINTR;
+		goto exit_sem_eintr;
+	}
+	/* Clear handle. */
+	sony_ext->event_callbacks.hndl=SCSI_SONY_EXT_EVENT_HANDLE_INVALID;
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+exit_sem_eintr:;
+	return(res);
+}
+
+/*! sony misc character device ioctl method.
+	@arg inode	points i-node information.
+	@arg filp	kernel file pointer.
+	@arg cmd	ioctl command.
+	@arg arg	ioctl argument (pointer to additional information).
+	@return int	0:Success, -Exxx: Error, system call error number.
+*/
+static long scsi_sony_ext_ioctl(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	if ( !filp ) {
+		/* Invalid call. maybe bug. */
+		return -EINVAL;
+	}
+	switch (cmd) {
+		case SCSI_SONY_EXT_IOC_PROBE: {
+			/* Connect USB Event core. */
+			return scsi_sony_ext_ioctl_probe(
+				filp, cmd, arg
+			);
+		}
+		case SCSI_SONY_EXT_IOC_REMOVE: {
+			/* Disconnect USB Event core. */
+			return scsi_sony_ext_ioctl_remove(
+				filp, cmd, arg
+			);
+		}
+		default: {
+			/* Invalid command */
+			PRINTK_SONY_EXT("Invalid ioctl command. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+			return -EINVAL;
+		}
+	}
+	/* May be not come here. */
+	return -EINVAL;
+
+}
+
+/*!	Initialize sony extensions.
+	@return int 0: Success, -Exxx: Failed with error code Exxx.
+*/
+static int scsi_sony_ext_init(void)
+{
+	int								res;
+	struct scsi_sony_ext			*sony_ext;
+    UDIF_DEVNODE *node;
+    UDIF_DEVNO devno;
+
+	res=0 /* Successed */;
+	sony_ext=&scsi_sony_ext_common;
+
+	/* Initialize semaphore with unlocked. */
+	sema_init( &(sony_ext->sem_event), 1 );
+
+	/* Regitser udif character device. */
+	node = udif_device_node(UDIF_NODE_USB_SCSI);
+	devno = UDIF_MKDEV(node->major, node->first_minor);
+
+	res = register_chrdev_region(devno, node->nr_minor, node->name);
+	if (res!=0) {
+		/* Fail to register udif character device. */
+		PRINTK_SONY_EXT("Fail to register udif character device. res=%d.\n",res);
+		return res;
+	}
+
+	cdev_init(&(sony_ext->cdev_udif), &scsi_sony_ext_fops);
+
+	res = cdev_add(&(sony_ext->cdev_udif), devno, node->nr_minor);
+	if (res!=0) {
+		/* Fail to add character device. */
+		PRINTK_SONY_EXT("Fail to add character device. res=%d.\n",res);
+		unregister_chrdev_region(devno, node->nr_minor);
+	} else {
+		/* set flag udif device registered. */
+		set_bit(SCSI_SONY_EXT_SONYMISC_REGISTERD,&(sony_ext->flags));
+	}
+	
+	return res;
+}
+
+/*! Cleanup sony extensions.
+	@return int 0: Success, -Exxx: Failed with error code Exxx.
+*/
+static int scsi_sony_ext_exit(void)
+{
+	int								res;
+	int								r;
+	int								sem_downed;
+	struct scsi_sony_ext	*sony_ext;
+    UDIF_DEVNODE *node;
+    UDIF_DEVNO devno;
+
+	PRINTK_SONY_EXT("Called.\n");
+
+	res=0 /* successed */;
+	sony_ext=&scsi_sony_ext_common;
+
+	/* Grab semaphore. */
+	sem_downed=1;
+	r=down_interruptible(&(sony_ext->sem_event));
+	if (r!=0) {
+		/* Fail to grab semaphore. */
+		res=r;
+		PRINTK_SONY_EXT("Fail to grab semaphore. r=%d.\n",r);
+		sem_downed=0;
+	}
+	if (test_and_clear_bit(SCSI_SONY_EXT_SONYMISC_REGISTERD,&(sony_ext->flags))!=0) {
+		/* Registered sonymisc driver. */
+		/* Deregister udif character device. */
+		node = udif_device_node(UDIF_NODE_USB_SCSI);
+		devno = UDIF_MKDEV(node->major, node->first_minor);
+
+		cdev_del(&(sony_ext->cdev_udif));
+		unregister_chrdev_region(devno, node->nr_minor);
+	}
+	/* Invalidate handle. */
+	sony_ext->event_callbacks.hndl=SCSI_SONY_EXT_EVENT_HANDLE_INVALID;
+	/* Release semaphore. */
+	if (sem_downed) {
+		/* Grabbed semaphore. */
+		up(&(sony_ext->sem_event));
+	}
+	return res;
+}
+
+/*! Issue event connect.
+	@arg major  Major number of added scsi device(sr or sd) node.
+	@arg mainor Minor number of added scsi device(sr or sd) node.
+	@return int 0: Success, -Exxx: Failed.
+*/
+int scsi_sony_ext_event_connect_node(unsigned major, unsigned minor)
+{	struct scsi_sony_ext_connect_node		conn_node;
+	struct scsi_sony_ext					*sony_ext;
+	int										res;
+
+	sony_ext=&scsi_sony_ext_common;
+	/* Build event information. */
+	conn_node.major=major;
+	conn_node.minor=minor;
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		return(res);
+	}
+
+	res=usb_event_add_queue(
+		USB_EVENT_PRI_NORMAL,
+		sony_ext->event_callbacks.event.connect_node,
+		sony_ext->event_callbacks.hndl,
+		SCSI_SONY_EXT_KEVENT_ID_CONNECT_NODE,
+		sizeof(conn_node),
+		&conn_node
+	);
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d.\n",res);
+	}
+	return(res);
+}
+EXPORT_SYMBOL(scsi_sony_ext_event_connect_node);
+
+
+/*!	Issue event disconnect.
+	@arg major  Major number of added scsi device(sr or sd) node.
+	@arg mainor Minor number of added scsi device(sr or sd) node.
+	@return int 0: Success, -Exxx: Failed.
+*/
+int scsi_sony_ext_event_disconnect_node(unsigned major, unsigned minor)
+{	struct scsi_sony_ext_disconnect_node	disconn_node;
+	struct scsi_sony_ext					*sony_ext;
+	int										res;
+
+	sony_ext=&scsi_sony_ext_common;
+	/* Build event information. */
+	disconn_node.major=major;
+	disconn_node.minor=minor;
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		return(res);
+	}
+
+	res=usb_event_add_queue(
+		USB_EVENT_PRI_NORMAL,
+		sony_ext->event_callbacks.event.disconnect_node,
+		sony_ext->event_callbacks.hndl,
+		SCSI_SONY_EXT_KEVENT_ID_DISCONNECT_NODE,
+		sizeof(disconn_node),
+		&disconn_node
+	);
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d.\n",res);
+	}
+	return(res);
+}
+EXPORT_SYMBOL(scsi_sony_ext_event_disconnect_node);
+
+/*!	Issue event error inquiry.
+	@arg host		Host controller number.
+	@arg channel	Channel number.
+	@arg id			Id number.
+	@arg lun		LUN number.
+	@return int 0: Success, -Exxx: Failed.
+*/
+int scsi_sony_ext_event_error_inquiry
+	(unsigned host, unsigned channel, unsigned id, unsigned lun)
+{	struct scsi_sony_ext_error_inquiry_hcil		err_inq;
+	struct scsi_sony_ext						*sony_ext;
+	int											res;
+
+	sony_ext=&scsi_sony_ext_common;
+	/* Build event information. */
+	err_inq.host=(unsigned char)host;
+	err_inq.channel=(unsigned char)channel;
+	err_inq.id=(unsigned char)id;
+	err_inq.lun=(unsigned char)lun;
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		return(res);
+	}
+
+	res=usb_event_add_queue(
+		USB_EVENT_PRI_NORMAL,
+		sony_ext->event_callbacks.event.error_inquiry,
+		sony_ext->event_callbacks.hndl,
+		SCSI_SONY_EXT_KEVENT_ID_ERROR_INQUIRY,
+		sizeof(err_inq),
+		&err_inq
+	);
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d.\n",res);
+	}
+	return(res);
+}
+EXPORT_SYMBOL(scsi_sony_ext_event_error_inquiry);
+
+
+/*! Issue event max LUN.
+	@arg luns	max LUN value of added scsi device.
+	@return int 0: Success, -Exxx: Failed.
+*/
+int scsi_sony_ext_event_max_lun(unsigned int luns)
+{	struct scsi_sony_ext					*sony_ext;
+	int										res;
+	unsigned int							max_lun = luns;
+
+	sony_ext=&scsi_sony_ext_common;
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		return(res);
+	}
+
+	res=usb_event_add_queue(
+		USB_EVENT_PRI_NORMAL,
+		sony_ext->event_callbacks.event.max_lun,
+		sony_ext->event_callbacks.hndl,
+		SCSI_SONY_EXT_KEVENT_ID_MAX_LUN,
+		sizeof(unsigned int),
+		&max_lun
+	);
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d.\n",res);
+	}
+	return(res);
+}
+EXPORT_SYMBOL(scsi_sony_ext_event_max_lun);
+
+
+#else  /* (defined(CONFIG_SCSI_SONY_EXT)) */
+/* NOTHING */
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
+
 MODULE_DESCRIPTION("SCSI core");
 MODULE_LICENSE("GPL");
 
@@ -1328,10 +1789,25 @@ static int __init init_scsi(void)
 		goto cleanup_sysctl;
 
 	scsi_netlink_init();
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	error=scsi_sony_ext_init();
+	if (error) {
+		goto cleanup_sysfs;
+	}
+#else /* (defined(CONFIG_SCSI_SONY_EXT)) */
+/* NOTHING */
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
 
 	printk(KERN_NOTICE "SCSI subsystem initialized\n");
 	return 0;
 
+#if (defined(CONFIG_SCSI_SONY_EXT))
+cleanup_sysfs:
+	scsi_sysfs_unregister();
+#else /* (defined(CONFIG_SCSI_SONY_EXT)) */
+/* NOTHING */
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 cleanup_sysctl:
 	scsi_exit_sysctl();
 cleanup_hosts:
@@ -1349,6 +1825,11 @@ cleanup_queue:
 
 static void __exit exit_scsi(void)
 {
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	scsi_sony_ext_exit();
+#else /* (defined(CONFIG_SCSI_SONY_EXT)) */
+/* NOTHING */
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 	scsi_netlink_exit();
 	scsi_sysfs_unregister();
 	scsi_exit_sysctl();

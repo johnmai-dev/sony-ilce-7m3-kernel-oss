@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * kernel/lockdep.c
  *
@@ -49,6 +50,8 @@
 
 #include "lockdep_internals.h"
 
+#include <trace/lockdep.h>
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/lock.h>
 
@@ -59,12 +62,30 @@ module_param(prove_locking, int, 0644);
 #define prove_locking 0
 #endif
 
+#ifdef CONFIG_SNSC_RT_TRACE_LOCK_STAT
+DEFINE_PER_CPU(int, lock_stats_rt_trace);
+#define LOCK_STATS_RT_TRACE per_cpu(lock_stats_rt_trace, raw_smp_processor_id())
+#else
+#define LOCK_STATS_RT_TRACE 1
+#endif
+
 #ifdef CONFIG_LOCK_STAT
 int lock_stat = 1;
 module_param(lock_stat, int, 0644);
+int lock_stat_percpu;
+int lock_stat_histogram;
 #else
 #define lock_stat 0
+#define lock_stat_percpu 0
+#define lock_stat_histogram 0
 #endif
+
+DEFINE_TRACE(lockdep_hardirqs_on);
+DEFINE_TRACE(lockdep_hardirqs_off);
+DEFINE_TRACE(lockdep_softirqs_on);
+DEFINE_TRACE(lockdep_softirqs_off);
+DEFINE_TRACE(lockdep_lock_acquire);
+DEFINE_TRACE(lockdep_lock_release);
 
 /*
  * lockdep_lock: protects the lockdep graph, the hashes and the
@@ -175,6 +196,16 @@ static void lock_time_inc(struct lock_time *lt, u64 time)
 
 	lt->total += time;
 	lt->nr++;
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+	{
+		unsigned int bin;
+		bin = time;     /* assumes time <= 2**32 */
+		bin = bin / 1000;
+		if (bin >= MAX_LT_BIN)
+			bin = MAX_LT_BIN - 1;
+		lt->bin[bin]++;
+	}
+#endif
 }
 
 static inline void lock_time_add(struct lock_time *src, struct lock_time *dst)
@@ -190,6 +221,18 @@ static inline void lock_time_add(struct lock_time *src, struct lock_time *dst)
 
 	dst->total += src->total;
 	dst->nr += src->nr;
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+	{
+		int bin;
+		for (bin = 0; bin < MAX_LT_BIN; bin++)
+			dst->bin[bin] += src->bin[bin];
+	}
+#endif
+}
+
+struct lock_class_stats *lock_class_stats_cpu(struct lock_class *class, int cpu)
+{
+	return &per_cpu(cpu_lock_stats, cpu)[class - lock_classes];
 }
 
 struct lock_class_stats lock_stats(struct lock_class *class)
@@ -250,7 +293,7 @@ static void lock_release_holdtime(struct held_lock *hlock)
 	struct lock_class_stats *stats;
 	u64 holdtime;
 
-	if (!lock_stat)
+	if (!lock_stat || !LOCK_STATS_RT_TRACE)
 		return;
 
 	holdtime = lockstat_clock() - hlock->holdtime_stamp;
@@ -2484,6 +2527,8 @@ void trace_hardirqs_on_caller(unsigned long ip)
 
 	time_hardirqs_on(CALLER_ADDR0, ip);
 
+	trace_lockdep_hardirqs_on(ip);
+
 	if (unlikely(!debug_locks || current->lockdep_recursion))
 		return;
 
@@ -2542,6 +2587,8 @@ void trace_hardirqs_off_caller(unsigned long ip)
 
 	time_hardirqs_off(CALLER_ADDR0, ip);
 
+	trace_lockdep_hardirqs_off(ip);
+
 	if (unlikely(!debug_locks || current->lockdep_recursion))
 		return;
 
@@ -2573,6 +2620,8 @@ EXPORT_SYMBOL(trace_hardirqs_off);
 void trace_softirqs_on(unsigned long ip)
 {
 	struct task_struct *curr = current;
+
+	trace_lockdep_softirqs_on(ip);
 
 	if (unlikely(!debug_locks))
 		return;
@@ -2607,6 +2656,8 @@ void trace_softirqs_on(unsigned long ip)
 void trace_softirqs_off(unsigned long ip)
 {
 	struct task_struct *curr = current;
+
+	trace_lockdep_softirqs_off(ip);
 
 	if (unlikely(!debug_locks))
 		return;
@@ -2859,10 +2910,7 @@ static int mark_lock(struct task_struct *curr, struct held_lock *this,
 void lockdep_init_map(struct lockdep_map *lock, const char *name,
 		      struct lock_class_key *key, int subclass)
 {
-	int i;
-
-	for (i = 0; i < NR_LOCKDEP_CACHING_CLASSES; i++)
-		lock->class_cache[i] = NULL;
+	memset(lock, 0, sizeof(*lock));
 
 #ifdef CONFIG_LOCK_STAT
 	lock->cpu = raw_smp_processor_id();
@@ -2913,6 +2961,9 @@ static int __lock_acquire(struct lockdep_map *lock, unsigned int subclass,
 	int chain_head = 0;
 	int class_idx;
 	u64 chain_key;
+
+	trace_lockdep_lock_acquire(ip, subclass, lock, trylock, read,
+		hardirqs_off);
 
 	if (!prove_locking)
 		check = 1;
@@ -3292,6 +3343,8 @@ __lock_release(struct lockdep_map *lock, int nested, unsigned long ip)
 {
 	struct task_struct *curr = current;
 
+	trace_lockdep_lock_release(ip, lock, nested);
+
 	if (!check_unlock(curr, lock, ip))
 		return;
 
@@ -3341,6 +3394,7 @@ static void check_flags(unsigned long flags)
 		}
 	}
 
+#ifndef CONFIG_PREEMPT_RT_FULL
 	/*
 	 * We dont accurately track softirq state in e.g.
 	 * hardirq contexts (such as on 4KSTACKS), so only
@@ -3352,6 +3406,7 @@ static void check_flags(unsigned long flags)
 		else
 			DEBUG_LOCKS_WARN_ON(!current->softirqs_enabled);
 	}
+#endif
 
 	if (!debug_locks)
 		print_irqtrace_events(current);
@@ -3587,7 +3642,7 @@ void lock_contended(struct lockdep_map *lock, unsigned long ip)
 {
 	unsigned long flags;
 
-	if (unlikely(!lock_stat))
+	if (unlikely(!lock_stat || !LOCK_STATS_RT_TRACE))
 		return;
 
 	if (unlikely(current->lockdep_recursion))
@@ -3607,7 +3662,7 @@ void lock_acquired(struct lockdep_map *lock, unsigned long ip)
 {
 	unsigned long flags;
 
-	if (unlikely(!lock_stat))
+	if (unlikely(!lock_stat || !LOCK_STATS_RT_TRACE))
 		return;
 
 	if (unlikely(current->lockdep_recursion))

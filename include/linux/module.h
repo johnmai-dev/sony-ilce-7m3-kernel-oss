@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_MODULE_H
 #define _LINUX_MODULE_H
 /*
@@ -15,6 +16,7 @@
 #include <linux/stringify.h>
 #include <linux/kobject.h>
 #include <linux/moduleparam.h>
+#include <linux/marker.h>
 #include <linux/tracepoint.h>
 
 #include <linux/percpu.h>
@@ -109,6 +111,10 @@ extern struct module __this_module;
 /* For userspace: you can also call me... */
 #define MODULE_ALIAS(_alias) MODULE_INFO(alias, _alias)
 
+/* Soft module dependencies. See man modprobe.d for details.
+ * Example: MODULE_SOFTDEP("pre: module-foo module-bar post: module-baz")
+ */
+#define MODULE_SOFTDEP(_softdep) MODULE_INFO(softdep, _softdep)
 /*
  * The following license idents are currently accepted as indicating free
  * software modules
@@ -371,14 +377,27 @@ struct module
 	/* The command line arguments (may be mangled).  People like
 	   keeping pointers to this stuff */
 	char *args;
-
+#ifdef CONFIG_MARKERS_STRUCT
+	struct marker *markers;
+	unsigned int num_markers;
+#endif
 #ifdef CONFIG_SMP
 	/* Per-cpu data. */
 	void __percpu *percpu;
 	unsigned int percpu_size;
 #endif
 
-#ifdef CONFIG_TRACEPOINTS
+#ifdef CONFIG_KMC_MODULE_DEBUG
+	void *__kmc_mod_text;
+	void *__kmc_mod_data;
+	void *__kmc_mod_bss;
+	void *__kmc_mod_exit_text;
+	void *__kmc_mod_exit_data;
+	void *__kmc_mod_init_text;
+	void *__kmc_mod_init_data;
+#endif
+
+#ifdef CONFIG_TRACEPOINTS_STRUCT
 	unsigned int num_tracepoints;
 	struct tracepoint * const *tracepoints_ptrs;
 #endif
@@ -442,6 +461,10 @@ struct module *__module_address(unsigned long addr);
 bool is_module_address(unsigned long addr);
 bool is_module_percpu_address(unsigned long addr);
 bool is_module_text_address(unsigned long addr);
+
+#ifdef CONFIG_SNSC_SSBOOT
+struct module *module_text_pfn(unsigned long pfn);
+#endif
 
 static inline int within_module_core(unsigned long addr, struct module *mod)
 {
@@ -577,6 +600,10 @@ int register_module_notifier(struct notifier_block * nb);
 int unregister_module_notifier(struct notifier_block * nb);
 
 extern void print_modules(void);
+extern void list_modules(void *call_data);
+
+extern void module_update_markers(void);
+extern int module_get_iter_markers(struct marker_iter *iter);
 
 extern void module_update_tracepoints(void);
 extern int module_get_iter_tracepoints(struct tracepoint_iter *iter);
@@ -619,6 +646,13 @@ static inline bool is_module_text_address(unsigned long addr)
 {
 	return false;
 }
+
+#ifdef CONFIG_SNSC_SSBOOT
+static inline struct module *module_text_pfn(unsigned long pfn)
+{
+	return NULL;
+}
+#endif
 
 /* Get/put a kernel symbol (calls should be symmetric) */
 #define symbol_get(x) ({ extern typeof(x) x __attribute__((weak)); &(x); })
@@ -697,11 +731,24 @@ static inline void print_modules(void)
 {
 }
 
+static inline void list_modules(void *call_data)
+{
+}
+
+static inline void module_update_markers(void)
+{
+}
+
 static inline void module_update_tracepoints(void)
 {
 }
 
 static inline int module_get_iter_tracepoints(struct tracepoint_iter *iter)
+{
+	return 0;
+}
+
+static inline int module_get_iter_markers(struct marker_iter *iter)
 {
 	return 0;
 }

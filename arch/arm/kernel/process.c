@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/process.c
  *
@@ -30,6 +31,7 @@
 #include <linux/uaccess.h>
 #include <linux/random.h>
 #include <linux/hw_breakpoint.h>
+#include <trace/sched.h>
 
 #include <asm/cacheflush.h>
 #include <asm/leds.h>
@@ -44,6 +46,8 @@
 unsigned long __stack_chk_guard __read_mostly;
 EXPORT_SYMBOL(__stack_chk_guard);
 #endif
+
+DEFINE_TRACE(sched_kthread_create);
 
 static const char *processor_modes[] = {
   "USER_26", "FIQ_26" , "IRQ_26" , "SVC_26" , "UK4_26" , "UK5_26" , "UK6_26" , "UK7_26" ,
@@ -212,9 +216,7 @@ void cpu_idle(void)
 		}
 		leds_event(led_idle_end);
 		tick_nohz_restart_sched_tick();
-		preempt_enable_no_resched();
-		schedule();
-		preempt_disable();
+		schedule_preempt_disabled();
 	}
 }
 
@@ -323,9 +325,11 @@ void show_regs(struct pt_regs * regs)
 	__backtrace();
 }
 
+#ifndef CONFIG_EJ_NO_THREAD_NOTIFIER
 ATOMIC_NOTIFIER_HEAD(thread_notify_head);
 
 EXPORT_SYMBOL_GPL(thread_notify_head);
+#endif
 
 /*
  * Free current thread data structures etc..
@@ -344,7 +348,9 @@ void flush_thread(void)
 
 	memset(thread->used_cp, 0, sizeof(thread->used_cp));
 	memset(&tsk->thread.debug, 0, sizeof(struct debug_info));
+#if !defined(CONFIG_EJ_REDUCE_THREADINFO) || defined(CONFIG_HAVE_FPSTATE)
 	memset(&thread->fpstate, 0, sizeof(union fp_state));
+#endif
 
 	thread_notify(THREAD_NOTIFY_FLUSH, thread);
 }
@@ -394,6 +400,7 @@ int dump_task_regs(struct task_struct *t, elf_gregset_t *elfregs)
  */
 int dump_fpu (struct pt_regs *regs, struct user_fp *fp)
 {
+#if !defined(CONFIG_EJ_REDUCE_THREADINFO) || defined(CONFIG_HAVE_FPSTATE)
 	struct thread_info *thread = current_thread_info();
 	int used_math = thread->used_cp[1] | thread->used_cp[2];
 
@@ -401,6 +408,9 @@ int dump_fpu (struct pt_regs *regs, struct user_fp *fp)
 		memcpy(fp, &thread->fpstate.soft, sizeof (*fp));
 
 	return used_math != 0;
+#else
+	return 0;
+#endif
 }
 EXPORT_SYMBOL(dump_fpu);
 
@@ -447,6 +457,7 @@ asm(	".pushsection .text\n"
 pid_t kernel_thread(int (*fn)(void *), void *arg, unsigned long flags)
 {
 	struct pt_regs regs;
+	long pid;
 
 	memset(&regs, 0, sizeof(regs));
 
@@ -457,7 +468,10 @@ pid_t kernel_thread(int (*fn)(void *), void *arg, unsigned long flags)
 	regs.ARM_pc = (unsigned long)kernel_thread_helper;
 	regs.ARM_cpsr = regs.ARM_r7 | PSR_I_BIT;
 
-	return do_fork(flags|CLONE_VM|CLONE_UNTRACED, 0, &regs, 0, NULL, NULL);
+	pid = do_fork(flags|CLONE_VM|CLONE_UNTRACED, 0, &regs, 0, NULL, NULL);
+
+	trace_sched_kthread_create(fn, pid);
+	return pid;
 }
 EXPORT_SYMBOL(kernel_thread);
 
@@ -489,6 +503,31 @@ unsigned long arch_randomize_brk(struct mm_struct *mm)
 }
 
 #ifdef CONFIG_MMU
+
+/*
+ * CONFIG_SPLIT_PTLOCK_CPUS results in a page->ptl lock.  If the lock is not
+ * initialized by pgtable_page_ctor() then a coredump of the vector page will
+ * fail.
+ */
+static int __init vectors_user_mapping_init_page(void)
+{
+	struct page *page;
+	unsigned long addr = 0xffff0000;
+	pgd_t *pgd;
+	pud_t *pud;
+	pmd_t *pmd;
+
+	pgd = pgd_offset_k(addr);
+	pud = pud_offset(pgd, addr);
+	pmd = pmd_offset(pud, addr);
+	page = pmd_page(*(pmd));
+
+	pgtable_page_ctor(page);
+
+	return 0;
+}
+late_initcall(vectors_user_mapping_init_page);
+
 /*
  * The vectors page is always readable from user space for the
  * atomic helpers and the signal restart code.  Let's declare a mapping
@@ -508,5 +547,49 @@ int vectors_user_mapping(void)
 const char *arch_vma_name(struct vm_area_struct *vma)
 {
 	return (vma->vm_start == 0xffff0000) ? "[vectors]" : NULL;
+}
+#endif
+
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+struct thread_info *alloc_thread_info(struct task_struct *tsk)
+{
+	gfp_t mask = GFP_KERNEL;
+	unsigned long start;
+
+#ifdef CONFIG_DEBUG_STACK_USAGE
+	if (unlikely(debug_stack_usage)) {
+		mask |= __GFP_ZERO;
+	}
+#endif
+	start = __get_free_pages(mask, DEF_THREAD_SIZE_ORDER);
+	unmap_addr(start);
+	return (struct thread_info *)start;
+}
+
+struct thread_info *alloc_thread_info_node(struct task_struct *tsk, int node)
+{
+	gfp_t mask = GFP_KERNEL;
+	unsigned long start;
+	struct page *page;
+
+#ifdef CONFIG_DEBUG_STACK_USAGE
+	if (unlikely(debug_stack_usage)) {
+		mask |= __GFP_ZERO;
+	}
+#endif
+	page = alloc_pages_node(node, mask, DEF_THREAD_SIZE_ORDER);
+	if (!page)
+		return 0;
+	start = (unsigned long) page_address(page);
+	unmap_addr(start);
+	return (struct thread_info *)start;
+}
+
+void free_thread_info(struct thread_info *ti)
+{
+	unsigned long start = (unsigned long)ti;
+
+	map_addr(start);
+	free_pages(start, DEF_THREAD_SIZE_ORDER);
 }
 #endif

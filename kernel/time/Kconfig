@@ -1,6 +1,10 @@
 #
 # Timer subsystem related configuration options
 #
+
+# Core internal switch. Selected by NO_HZ / HIGH_RES_TIMERS. This is
+# only related to the tick functionality. Oneshot clockevent devices
+# are supported independ of this.
 config TICK_ONESHOT
 	bool
 
@@ -27,3 +31,12 @@ config GENERIC_CLOCKEVENTS_BUILD
 	default y
 	depends on GENERIC_CLOCKEVENTS || GENERIC_CLOCKEVENTS_MIGR
 
+config EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
+	bool "load balance in timer softirq"
+	default n
+	depends on EJ_SS_REDUCE_OS_TIMER_LOAD
+	depends on EJ_SS_REDUCE_MIGRATION_FREQ
+
+config POSIX_CPU_TIMER
+	bool "POSIX cpu timer support"
+	default y

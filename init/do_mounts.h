@@ -1,3 +1,4 @@
+/* 2008-12-06: File changed by Sony Corporation */
 #include <linux/kernel.h>
 #include <linux/blkdev.h>
 #include <linux/init.h>
@@ -11,6 +12,9 @@
 void  change_floppy(char *fmt, ...);
 void  mount_block_root(char *name, int flags);
 void  mount_root(void);
+#ifdef CONFIG_SNSC_ROOTDEV_AFTER_INITRD
+int set_root_dev(void);
+#endif /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
 extern int root_mountflags;
 
 static inline int create_dev(char *name, dev_t dev)

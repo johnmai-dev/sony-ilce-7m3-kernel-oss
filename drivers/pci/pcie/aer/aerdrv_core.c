@@ -98,6 +98,7 @@ int pci_cleanup_aer_uncorrect_error_status(struct pci_dev *dev)
 }
 EXPORT_SYMBOL_GPL(pci_cleanup_aer_uncorrect_error_status);
 
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 /**
  * add_error_device - list device to be handled
  * @e_info: pointer to error info
@@ -371,6 +372,7 @@ static pci_ers_result_t broadcast_error_message(struct pci_dev *dev,
 
 	return result_data.result;
 }
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 /**
  * aer_do_secondary_bus_reset - perform secondary bus reset
@@ -405,6 +407,7 @@ void aer_do_secondary_bus_reset(struct pci_dev *dev)
 	msleep(200);
 }
 
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 /**
  * default_downstream_reset_link - default reset function for Downstream Port
  * @dev: pointer to downstream port's pci_dev data structure
@@ -763,6 +766,7 @@ void aer_isr(struct work_struct *work)
 
 	wake_up(&rpc->wait_release);
 }
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 /**
  * aer_init - provide AER initialization

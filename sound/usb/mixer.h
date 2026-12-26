@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef __USBMIXER_H
 #define __USBMIXER_H
 

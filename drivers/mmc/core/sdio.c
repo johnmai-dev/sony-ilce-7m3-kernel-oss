@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/mmc/sdio.c
  *
@@ -110,13 +111,6 @@ static int sdio_read_cccr(struct mmc_card *card)
 		goto out;
 
 	cccr_vsn = data & 0x0f;
-
-	if (cccr_vsn > SDIO_CCCR_REV_1_20) {
-		printk(KERN_ERR "%s: unrecognised CCCR structure version %d\n",
-			mmc_hostname(card->host), cccr_vsn);
-		return -EINVAL;
-	}
-
 	card->cccr.sdio_vsn = (data & 0xf0) >> 4;
 
 	ret = mmc_io_rw_direct(card, 0, 0, SDIO_CCCR_CAPS, 0, &data);
@@ -342,6 +336,11 @@ static int mmc_sdio_init_card(struct mmc_host *host, u32 ocr,
 	BUG_ON(!host);
 	WARN_ON(!host->claimed);
 
+#ifdef CONFIG_ARCH_EMXX
+	/* initialize select state */
+	host->select = 0xffffffff;
+#endif
+
 	/*
 	 * Inform the card of the voltage
 	 */
@@ -519,7 +518,11 @@ static int mmc_sdio_init_card(struct mmc_host *host, u32 ocr,
 
 finish:
 	if (!oldcard)
+#ifdef CONFIG_ARCH_EMXX
+		host->card[0] = card;
+#else
 		host->card = card;
+#endif
 	return 0;
 
 remove:
@@ -538,6 +541,19 @@ static void mmc_sdio_remove(struct mmc_host *host)
 	int i;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+
+	for (i = 0;i < host->card[0]->sdio_funcs;i++) {
+		if (host->card[0]->sdio_func[i]) {
+			sdio_remove_func(host->card[0]->sdio_func[i]);
+			host->card[0]->sdio_func[i] = NULL;
+		}
+	}
+
+	mmc_remove_card(host->card[0]);
+	host->card[0] = NULL;
+#else
 	BUG_ON(!host->card);
 
 	for (i = 0;i < host->card->sdio_funcs;i++) {
@@ -549,6 +565,7 @@ static void mmc_sdio_remove(struct mmc_host *host)
 
 	mmc_remove_card(host->card);
 	host->card = NULL;
+#endif
 }
 
 /*
@@ -559,11 +576,18 @@ static void mmc_sdio_detect(struct mmc_host *host)
 	int err;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
-
+#endif
 	/* Make sure card is powered before detecting it */
 	if (host->caps & MMC_CAP_POWER_OFF_CARD) {
+#ifdef CONFIG_ARCH_EMXX
+		err = pm_runtime_get_sync(&(host->card[0])->dev);
+#else
 		err = pm_runtime_get_sync(&host->card->dev);
+#endif
 		if (err < 0)
 			goto out;
 	}
@@ -573,8 +597,11 @@ static void mmc_sdio_detect(struct mmc_host *host)
 	/*
 	 * Just check if our card has been removed.
 	 */
+#ifdef CONFIG_ARCH_EMXX
+	err = mmc_select_card(host->card[0]);
+#else
 	err = mmc_select_card(host->card);
-
+#endif
 	mmc_release_host(host);
 
 	/*
@@ -589,7 +616,11 @@ static void mmc_sdio_detect(struct mmc_host *host)
 	 * desirable anyway.
 	 */
 	if (host->caps & MMC_CAP_POWER_OFF_CARD)
+#ifdef CONFIG_ARCH_EMXX
+		pm_runtime_put_sync(&(host->card[0])->dev);
+#else
 		pm_runtime_put_sync(&host->card->dev);
+#endif
 
 out:
 	if (err) {
@@ -611,8 +642,13 @@ static int mmc_sdio_suspend(struct mmc_host *host)
 {
 	int i, err = 0;
 
+#ifdef CONFIG_ARCH_EMXX
+	for (i = 0; i < host->card[0]->sdio_funcs; i++) {
+		struct sdio_func *func = host->card[0]->sdio_func[i];
+#else
 	for (i = 0; i < host->card->sdio_funcs; i++) {
 		struct sdio_func *func = host->card->sdio_func[i];
+#endif
 		if (func && sdio_func_present(func) && func->dev.driver) {
 			const struct dev_pm_ops *pmops = func->dev.driver->pm;
 			if (!pmops || !pmops->suspend || !pmops->resume) {
@@ -625,7 +661,11 @@ static int mmc_sdio_suspend(struct mmc_host *host)
 		}
 	}
 	while (err && --i >= 0) {
+#ifdef CONFIG_ARCH_EMXX
+		struct sdio_func *func = host->card[0]->sdio_func[i];
+#else
 		struct sdio_func *func = host->card->sdio_func[i];
+#endif
 		if (func && sdio_func_present(func) && func->dev.driver) {
 			const struct dev_pm_ops *pmops = func->dev.driver->pm;
 			pmops->resume(&func->dev);
@@ -634,7 +674,11 @@ static int mmc_sdio_suspend(struct mmc_host *host)
 
 	if (!err && mmc_card_keep_power(host) && mmc_card_wake_sdio_irq(host)) {
 		mmc_claim_host(host);
+#ifdef CONFIG_ARCH_EMXX
+		sdio_disable_wide(host->card[0]);
+#else
 		sdio_disable_wide(host->card);
+#endif
 		mmc_release_host(host);
 	}
 
@@ -646,18 +690,30 @@ static int mmc_sdio_resume(struct mmc_host *host)
 	int i, err = 0;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
-
+#endif
 	/* Basic card reinitialization. */
 	mmc_claim_host(host);
 
 	/* No need to reinitialize powered-resumed nonremovable cards */
 	if (mmc_card_is_removable(host) || !mmc_card_keep_power(host))
+#ifdef CONFIG_ARCH_EMXX
+		err = mmc_sdio_init_card(host, host->ocr, host->card[0],
+					mmc_card_keep_power(host));
+#else
 		err = mmc_sdio_init_card(host, host->ocr, host->card,
 					mmc_card_keep_power(host));
+#endif
 	else if (mmc_card_keep_power(host) && mmc_card_wake_sdio_irq(host)) {
 		/* We may have switched to 1-bit mode during suspend */
+#ifdef CONFIG_ARCH_EMXX
+		err = sdio_enable_4bit_bus(host->card[0]);
+#else
 		err = sdio_enable_4bit_bus(host->card);
+#endif
 		if (err > 0) {
 			mmc_set_bus_width(host, MMC_BUS_WIDTH_4);
 			err = 0;
@@ -665,7 +721,7 @@ static int mmc_sdio_resume(struct mmc_host *host)
 	}
 
 	if (!err && host->sdio_irqs)
-		mmc_signal_sdio_irq(host);
+		wake_up_process(host->sdio_irq_thread);
 	mmc_release_host(host);
 
 	/*
@@ -678,8 +734,13 @@ static int mmc_sdio_resume(struct mmc_host *host)
 	 * same as before suspending (same MAC address for network cards,
 	 * etc.) and return an error otherwise.
 	 */
+#ifdef CONFIG_ARCH_EMXX
+	for (i = 0; !err && i < host->card[0]->sdio_funcs; i++) {
+		struct sdio_func *func = host->card[0]->sdio_func[i];
+#else
 	for (i = 0; !err && i < host->card->sdio_funcs; i++) {
 		struct sdio_func *func = host->card->sdio_func[i];
+#endif
 		if (func && sdio_func_present(func) && func->dev.driver) {
 			const struct dev_pm_ops *pmops = func->dev.driver->pm;
 			err = pmops->resume(&func->dev);
@@ -695,8 +756,11 @@ static int mmc_sdio_power_restore(struct mmc_host *host)
 	u32 ocr;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
-
+#endif
 	mmc_claim_host(host);
 
 	/*
@@ -734,8 +798,13 @@ static int mmc_sdio_power_restore(struct mmc_host *host)
 		goto out;
 	}
 
+#ifdef CONFIG_ARCH_EMXX
+	ret = mmc_sdio_init_card(host, host->ocr, host->card[0],
+				mmc_card_keep_power(host));
+#else
 	ret = mmc_sdio_init_card(host, host->ocr, host->card,
 				mmc_card_keep_power(host));
+#endif
 	if (!ret && host->sdio_irqs)
 		mmc_signal_sdio_irq(host);
 
@@ -770,6 +839,10 @@ int mmc_attach_sdio(struct mmc_host *host)
 	if (err)
 		return err;
 
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(host->card_num > 1);
+#endif
+
 	mmc_attach_bus(host, &mmc_sdio_ops);
 	if (host->ocr_avail_sdio)
 		host->ocr_avail = host->ocr_avail_sdio;
@@ -801,7 +874,11 @@ int mmc_attach_sdio(struct mmc_host *host)
 	err = mmc_sdio_init_card(host, host->ocr, NULL, 0);
 	if (err)
 		goto err;
+#ifdef CONFIG_ARCH_EMXX
+	card = host->card[0];
+#else
 	card = host->card;
+#endif
 
 	/*
 	 * Enable runtime PM only if supported by host+card+board
@@ -831,7 +908,11 @@ int mmc_attach_sdio(struct mmc_host *host)
 	 * Initialize (but don't add) all present functions.
 	 */
 	for (i = 0; i < funcs; i++, card->sdio_funcs++) {
+#ifdef CONFIG_ARCH_EMXX
+		err = sdio_init_func(host->card[0], i + 1);
+#else
 		err = sdio_init_func(host->card, i + 1);
+#endif
 		if (err)
 			goto remove;
 
@@ -846,7 +927,11 @@ int mmc_attach_sdio(struct mmc_host *host)
 	 * First add the card to the driver model...
 	 */
 	mmc_release_host(host);
+#ifdef CONFIG_ARCH_EMXX
+	err = mmc_add_card(host->card[0]);
+#else
 	err = mmc_add_card(host->card);
+#endif
 	if (err)
 		goto remove_added;
 
@@ -854,7 +939,11 @@ int mmc_attach_sdio(struct mmc_host *host)
 	 * ...then the SDIO functions.
 	 */
 	for (i = 0;i < funcs;i++) {
+#ifdef CONFIG_ARCH_EMXX
+		err = sdio_add_func(host->card[0]->sdio_func[i]);
+#else
 		err = sdio_add_func(host->card->sdio_func[i]);
+#endif
 		if (err)
 			goto remove_added;
 	}
@@ -870,7 +959,11 @@ remove_added:
 remove:
 	/* And with lock if it hasn't been added. */
 	mmc_release_host(host);
+#ifdef CONFIG_ARCH_EMXX
+	if (host->card[0])
+#else
 	if (host->card)
+#endif
 		mmc_sdio_remove(host);
 	mmc_claim_host(host);
 err:
@@ -882,3 +975,59 @@ err:
 	return err;
 }
 
+int sdio_reset_comm(struct mmc_card *card)
+{
+        struct mmc_host *host = card->host;
+        u32 ocr;
+        int err;
+
+        printk("%s():\n", __func__);
+        mmc_go_idle(host);
+
+        mmc_set_clock(host, host->f_min);
+
+        err = mmc_send_io_op_cond(host, 0, &ocr);
+        if (err)
+                goto err;
+
+        host->ocr = mmc_select_voltage(host, ocr);
+        if (!host->ocr) {
+                err = -EINVAL;
+                goto err;
+        }
+
+        err = mmc_send_io_op_cond(host, host->ocr, &ocr);
+        if (err)
+                goto err;
+
+        if (mmc_host_is_spi(host)) {
+                err = mmc_spi_set_crc(host, use_spi_crc);
+                if (err)
+                goto err;
+        }
+
+        if (!mmc_host_is_spi(host)) {
+                err = mmc_send_relative_addr(host, &card->rca);
+                if (err)
+                        goto err;
+                mmc_set_bus_mode(host, MMC_BUSMODE_PUSHPULL);
+        }
+        if (!mmc_host_is_spi(host)) {
+                err = mmc_select_card(card);
+                if (err)
+                        goto err;
+        }
+
+        mmc_set_clock(host, card->cis.max_dtr);
+        err = sdio_enable_wide(card);
+        if (err)
+                goto err;
+
+        return 0;
+ err:
+        printk("%s: Error resetting SDIO communications (%d)\n",
+               mmc_hostname(host), err);
+        mmc_release_host(host);
+        return err;
+}
+EXPORT_SYMBOL(sdio_reset_comm);

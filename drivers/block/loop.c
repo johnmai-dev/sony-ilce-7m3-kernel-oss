@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/block/loop.c
  *
@@ -158,6 +159,16 @@ static struct loop_func_table *xfer_funcs[MAX_LO_CRYPT] = {
 	&none_funcs,
 	&xor_funcs
 };
+
+#ifdef CONFIG_SNSC_DEV_LOOP_MODIFY_GFP_FLAGS
+static void loop_set_gfp_mask(struct loop_device *lo)
+{
+	int gfp_mask = lo->old_gfp_mask | (__GFP_HIGH|__GFP_NORETRY);
+	if (!(lo->lo_flags & LO_FLAGS_READ_ONLY))
+		gfp_mask &= ~(__GFP_IO|__GFP_FS);
+	mapping_set_gfp_mask(lo->lo_backing_file->f_mapping, gfp_mask);
+}
+#endif
 
 static loff_t get_loop_size(struct loop_device *lo, struct file *file)
 {
@@ -575,7 +586,18 @@ static int loop_thread(void *data)
 	struct loop_device *lo = data;
 	struct bio *bio;
 
+#ifdef CONFIG_SNSC_LOOPBACK_SCHED_OPTION
+
+#define LSCHD_PLCY	CONFIG_SNSC_LOOPBACK_SCHED_POLICY
+#define LSCHD_PRIO	CONFIG_SNSC_LOOPBACK_SCHED_PRIORITY
+
+	if (set_thread_priority(LSCHD_PLCY, LSCHD_PRIO) < 0) {
+		printk("%s(): setting scheduler policy=%d, prio=%d failed\n",
+		       __FUNCTION__, LSCHD_PLCY, LSCHD_PRIO);
+	}
+#else
 	set_user_nice(current, -20);
+#endif
 
 	while (!kthread_should_stop() || !bio_list_empty(&lo->lo_bio_list)) {
 
@@ -647,7 +669,11 @@ static void do_loop_switch(struct loop_device *lo, struct switch_request *p)
 	lo->lo_blocksize = S_ISBLK(mapping->host->i_mode) ?
 		mapping->host->i_bdev->bd_block_size : PAGE_SIZE;
 	lo->old_gfp_mask = mapping_gfp_mask(mapping);
+#ifdef CONFIG_SNSC_DEV_LOOP_MODIFY_GFP_FLAGS
+	loop_set_gfp_mask(lo);
+#else
 	mapping_set_gfp_mask(mapping, lo->old_gfp_mask & ~(__GFP_IO|__GFP_FS));
+#endif
 out:
 	complete(&p->wait);
 }
@@ -896,7 +922,11 @@ static int loop_set_fd(struct loop_device *lo, fmode_t mode,
 	lo->ioctl = NULL;
 	lo->lo_sizelimit = 0;
 	lo->old_gfp_mask = mapping_gfp_mask(mapping);
+#ifdef CONFIG_SNSC_DEV_LOOP_MODIFY_GFP_FLAGS
+	loop_set_gfp_mask(lo);
+#else
 	mapping_set_gfp_mask(mapping, lo->old_gfp_mask & ~(__GFP_IO|__GFP_FS));
+#endif
 
 	bio_list_init(&lo->lo_bio_list);
 
@@ -905,6 +935,10 @@ static int loop_set_fd(struct loop_device *lo, fmode_t mode,
 	 * device
 	 */
 	blk_queue_make_request(lo->lo_queue, loop_make_request);
+#ifdef CONFIG_SNSC_DEV_LOOP_BLK_QUEUE_MAX_SECTORS
+	blk_queue_max_hw_sectors(lo->lo_queue,
+				CONFIG_SNSC_DEV_LOOP_BLK_QUEUE_MAX_SECTORS_VALUE);
+#endif
 	lo->lo_queue->queuedata = lo;
 
 	if (!(lo_flags & LO_FLAGS_READ_ONLY) && file->f_op->fsync)
@@ -928,6 +962,11 @@ static int loop_set_fd(struct loop_device *lo, fmode_t mode,
 	wake_up_process(lo->lo_thread);
 	if (max_part > 0)
 		ioctl_by_bdev(bdev, BLKRRPART, 0);
+
+	/* Grab the block_device to prevent its destruction after we
+	 * put /dev/loopXX inode. Later in loop_clr_fd() we bdput(bdev).
+	 */
+	bdgrab(bdev);
 	return 0;
 
 out_clr:
@@ -1024,8 +1063,10 @@ static int loop_clr_fd(struct loop_device *lo, struct block_device *bdev)
 	memset(lo->lo_encrypt_key, 0, LO_KEY_SIZE);
 	memset(lo->lo_crypt_name, 0, LO_NAME_SIZE);
 	memset(lo->lo_file_name, 0, LO_NAME_SIZE);
-	if (bdev)
+	if (bdev) {
+		bdput(bdev);
 		invalidate_bdev(bdev);
+	}
 	set_capacity(lo->lo_disk, 0);
 	loop_sysfs_exit(lo);
 	if (bdev) {
@@ -1274,11 +1315,9 @@ static int loop_set_capacity(struct loop_device *lo, struct block_device *bdev)
 	/* the width of sector_t may be narrow for bit-shift */
 	sz = sec;
 	sz <<= 9;
-	mutex_lock(&bdev->bd_mutex);
 	bd_set_size(bdev, sz);
 	/* let user-space know about the new size */
 	kobject_uevent(&disk_to_dev(bdev->bd_disk)->kobj, KOBJ_CHANGE);
-	mutex_unlock(&bdev->bd_mutex);
 
  out:
 	return err;

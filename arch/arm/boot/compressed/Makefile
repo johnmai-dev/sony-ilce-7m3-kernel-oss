@@ -20,9 +20,18 @@ HEAD	= head.o
 OBJS	+= misc.o decompress.o
 FONTC	= $(srctree)/drivers/video/console/font_acorn_8x8.c
 
+GCOV_PROFILE := n
+
 #
 # Architecture dependencies
 #
+ifeq ($(CONFIG_ARCH_CXD90014BASED),y)
+OBJS		+= head-cxd90014.o
+endif
+ifeq ($(CONFIG_ARCH_CXD900X0BASED),y)
+OBJS		+= head-cxd90014.o
+endif
+
 ifeq ($(CONFIG_ARCH_ACORN),y)
 OBJS		+= ll_char_wr.o font.o
 endif
@@ -116,6 +125,10 @@ LDFLAGS_vmlinux += -T
 
 # For __aeabi_uidivmod
 lib1funcs = $(obj)/lib1funcs.o
+
+ifeq ($(CONFIG_EJ_NEED_DIV64),y)
+AFLAGS_lib1funcs.o += -DNO_DIV64
+endif
 
 $(obj)/lib1funcs.S: $(srctree)/arch/$(SRCARCH)/lib/lib1funcs.S FORCE
 	$(call cmd,shipped)

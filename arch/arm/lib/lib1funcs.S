@@ -349,6 +349,30 @@ UNWIND(.save {r0, r1, ip, lr}	)
 UNWIND(.fnend)
 ENDPROC(__aeabi_idivmod)
 
+#ifdef CONFIG_EJ_NEED_DIV64
+#ifndef NO_DIV64
+ENTRY(__aeabi_uldivmod)
+	@ Input:  r1r0=dividend, r3r2=divisor
+	@ Output: r1r0=quot,     r3r2=rem
+	stmfd	sp!, {r4, r5, ip, lr}
+	sub	sp, sp, #8
+	str	sp, [sp]	@ arg3 = &arg3
+	bl	udivmod64	@ r1r0 = udivmod64(r1r0, r3r2, sp)
+	ldmfd	sp!, {r2, r3, r4, r5, ip, pc}
+ENDPROC(__aeabi_uldivmod)
+
+ENTRY(__aeabi_ldivmod)
+	@ Input:  r1r0=dividend, r3r2=divisor
+	@ Output: r1r0=quot,     r3r2=rem
+	stmfd	sp!, {r4, r5, ip, lr}
+	sub	sp, sp, #8
+	str	sp, [sp]	@ arg3 = &arg3
+	bl	divmod64	@ r1r0 = divmod64(r1r0, r3r2, sp)
+	ldmfd	sp!, {r2, r3, r4, r5, ip, pc}
+ENDPROC(__aeabi_ldivmod)
+#endif /* !NO_DIV64 */
+#endif
+
 #endif
 
 Ldiv0:

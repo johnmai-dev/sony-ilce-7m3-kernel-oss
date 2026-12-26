@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* Block- or MTD-based romfs
  *
  * Copyright © 2007 Red Hat, Inc. All Rights Reserved.
@@ -651,6 +652,11 @@ error_register:
 static void __exit exit_romfs_fs(void)
 {
 	unregister_filesystem(&romfs_fs_type);
+	/*
+	 * Make sure all delayed rcu free inodes are flushed before we
+	 * destroy cache.
+	 */
+	rcu_barrier();
 	kmem_cache_destroy(romfs_inode_cachep);
 }
 

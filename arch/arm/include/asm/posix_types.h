@@ -1,3 +1,4 @@
+/* 2009-03-13: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/posix_types.h
  *
@@ -54,7 +55,7 @@ typedef struct {
 	int	val[2];
 } __kernel_fsid_t;
 
-#if defined(__KERNEL__)
+#if defined(__KERNEL__) || !defined(__GLIBC__) || (__GLIBC__ < 2)
 
 #undef	__FD_SET
 #define __FD_SET(fd, fdsetp) \

@@ -2,6 +2,8 @@
 # Makefile for PCI-Express Root Port Advanced Error Reporting Driver
 #
 
+ccflags-$(CONFIG_PM_DEBUG)	:= -DDEBUG
+
 obj-$(CONFIG_PCIEAER) += aerdriver.o
 
 obj-$(CONFIG_PCIE_ECRC)	+= ecrc.o

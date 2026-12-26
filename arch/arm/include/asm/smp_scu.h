@@ -6,8 +6,8 @@
 #define SCU_PM_POWEROFF	3
 
 #ifndef __ASSEMBLER__
-unsigned int scu_get_core_count(void __iomem *);
-void scu_enable(void __iomem *);
+unsigned int scu_get_core_count(const void __iomem *);
+void scu_enable(const void __iomem *);
 int scu_power_mode(void __iomem *, unsigned int);
 #endif
 

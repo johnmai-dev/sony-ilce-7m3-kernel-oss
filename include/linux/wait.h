@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_WAIT_H
 #define _LINUX_WAIT_H
 
@@ -157,7 +158,7 @@ void __wake_up(wait_queue_head_t *q, unsigned int mode, int nr, void *key);
 void __wake_up_locked_key(wait_queue_head_t *q, unsigned int mode, void *key);
 void __wake_up_sync_key(wait_queue_head_t *q, unsigned int mode, int nr,
 			void *key);
-void __wake_up_locked(wait_queue_head_t *q, unsigned int mode);
+void __wake_up_locked(wait_queue_head_t *q, unsigned int mode, int nr);
 void __wake_up_sync(wait_queue_head_t *q, unsigned int mode, int nr);
 void __wake_up_bit(wait_queue_head_t *, void *, int);
 int __wait_on_bit(wait_queue_head_t *, struct wait_bit_queue *, int (*)(void *), unsigned);
@@ -170,7 +171,8 @@ wait_queue_head_t *bit_waitqueue(void *, int);
 #define wake_up(x)			__wake_up(x, TASK_NORMAL, 1, NULL)
 #define wake_up_nr(x, nr)		__wake_up(x, TASK_NORMAL, nr, NULL)
 #define wake_up_all(x)			__wake_up(x, TASK_NORMAL, 0, NULL)
-#define wake_up_locked(x)		__wake_up_locked((x), TASK_NORMAL)
+#define wake_up_locked(x)		__wake_up_locked((x), TASK_NORMAL, 1)
+#define wake_up_all_locked(x)		__wake_up_locked((x), TASK_NORMAL, 0)
 
 #define wake_up_interruptible(x)	__wake_up(x, TASK_INTERRUPTIBLE, 1, NULL)
 #define wake_up_interruptible_nr(x, nr)	__wake_up(x, TASK_INTERRUPTIBLE, nr, NULL)
@@ -662,6 +664,56 @@ static inline int wait_on_bit_lock(void *word, int bit,
 		return 0;
 	return out_of_line_wait_on_bit_lock(word, bit, action, mode);
 }
+
+/*
+ * a simplified version of wait_event that only 1 task concerned
+ */
+struct simple_wait {
+	raw_spinlock_t lock;
+	struct task_struct *task;
+};
+
+#define SIMPLE_WAIT_INIT { .lock=__RAW_SPIN_LOCK_UNLOCKED(lock), .task = NULL }
+#define DECLARE_SIMPLE_WAIT(name) \
+	struct simple_wait name = SIMPLE_WAIT_INIT
+
+static inline void init_simple_wait(struct simple_wait *w)
+{
+	raw_spin_lock_init(&w->lock);
+	w->task = NULL;
+}
+
+#define wake_up_task(w) do { \
+	unsigned long flags; \
+	raw_spin_lock_irqsave(&(w)->lock, flags); \
+	if((w)->task) \
+		wake_up_process((w)->task); \
+	raw_spin_unlock_irqrestore(&(w)->lock, flags); \
+}while(0)
+
+#define task_wait_event(t, c) task_wait_event_timeout(t, c, MAX_SCHEDULE_TIMEOUT)
+#define task_wait_event_timeout(w, c, tmo) ({ \
+	unsigned long flags; \
+	int ret = 0; \
+	while (1) { \
+		raw_spin_lock_irqsave(&(w)->lock, flags); \
+		__set_current_state(TASK_UNINTERRUPTIBLE); \
+		(w)->task = current; \
+		raw_spin_unlock_irqrestore(&(w)->lock, flags); \
+		if ((c)) \
+			break; \
+		if(!schedule_timeout(tmo)) { \
+			ret = -1; \
+			break; \
+		} \
+	} \
+	raw_spin_lock_irqsave(&(w)->lock, flags); \
+	__set_current_state(TASK_RUNNING); \
+	(w)->task = NULL; \
+	raw_spin_unlock_irqrestore(&(w)->lock, flags); \
+	ret; \
+})
+/*---------------------- simple wait -------------------------*/
 	
 #endif /* __KERNEL__ */
 

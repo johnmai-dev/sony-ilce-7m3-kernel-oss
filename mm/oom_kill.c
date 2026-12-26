@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/mm/oom_kill.c
  * 
@@ -31,6 +32,10 @@
 #include <linux/memcontrol.h>
 #include <linux/mempolicy.h>
 #include <linux/security.h>
+#include <linux/oom_kill.h>
+#ifdef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+#include <linux/freezer.h>
+#endif
 #include <linux/ptrace.h>
 
 int sysctl_panic_on_oom;
@@ -416,11 +421,50 @@ static void dump_header(struct task_struct *p, gfp_t gfp_mask, int order,
 		dump_tasks(mem, nodemask);
 }
 
+/*
+ * Send SIGKILL to the selected  process irrespective of  CAP_SYS_RAW_IO
+ * flag though it's unlikely that  we select a process with CAP_SYS_RAW_IO
+ * set.
+ */
+static void __oom_kill_task(struct task_struct *p, int verbose, int sig)
+{
+	if (is_global_init(p)) {
+		WARN_ON(1);
+		printk(KERN_WARNING "tried to kill init!\n");
+		return;
+	}
+
+	if (!p->mm) {
+		WARN_ON(1);
+		printk(KERN_WARNING "tried to kill an mm-less task!\n");
+		return;
+	}
+
+	if (verbose)
+		printk(KERN_ERR "Killed process %d (%s)\n",
+				task_pid_nr(p), p->comm);
+
+	/*
+	 * We give our sacrificial lamb high priority and access to
+	 * all the memory it needs. That way it should be able to
+	 * exit() and clear out its resources quickly...
+	 */
+	p->rt.time_slice = HZ;
+	set_tsk_thread_flag(p, TIF_MEMDIE);
+#ifdef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+	if (frozen(p))
+		thaw_process(p);
+#endif
+
+	force_sig(sig, p);
+}
+
 #define K(x) ((x) << (PAGE_SHIFT-10))
 static int oom_kill_task(struct task_struct *p, struct mem_cgroup *mem)
 {
 	struct task_struct *q;
 	struct mm_struct *mm;
+	int sig;
 
 	p = find_lock_task_mm(p);
 	if (!p)
@@ -454,8 +498,9 @@ static int oom_kill_task(struct task_struct *p, struct mem_cgroup *mem)
 			force_sig(SIGKILL, q);
 		}
 
-	set_tsk_thread_flag(p, TIF_MEMDIE);
-	force_sig(SIGKILL, p);
+	sig = before_oom_kill_task(p);
+	__oom_kill_task(p, 1, sig);
+	after_oom_kill_task(p);
 
 	return 0;
 }

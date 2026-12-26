@@ -1,3 +1,4 @@
+/* 2010-08-06: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/pgtable-hwdef.h
  *
@@ -48,6 +49,9 @@
 /*
  *   - coarse table (not used)
  */
+#ifdef CONFIG_SNSC_SUPPORT_4KB_MAPPING
+#define PMD_TABLE_BASE_ADDRESS_MASK	(~((1 << 10) - 1))
+#endif
 
 /*
  * + Level 2 descriptor (PTE)

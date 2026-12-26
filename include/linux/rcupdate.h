@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Read-Copy Update mechanism for mutual exclusion
  *
@@ -43,6 +44,72 @@
 #include <linux/debugobjects.h>
 #include <linux/compiler.h>
 
+
+#ifdef CONFIG_EJ_RCU_SONY
+#include <linux/rwsem.h>
+struct rcu_head {
+	struct rcu_head *next;
+	void (*func)(struct rcu_head *rcu);
+};
+#define RCU_HEAD_INIT   {.func = NULL}
+#define RCU_HEAD(head) struct rcu_head head = RCU_HEAD_INIT
+#define INIT_RCU_HEAD(ptr) do { \
+        (ptr)->func = NULL; \
+} while (0)
+static inline void rcu_check_callbacks(int cpu, int user) {}
+
+void rcu_init(void);
+void rcu_barrier(void);
+void rcu_in_timer(void);
+
+#define call_rcu_sched(head, func) call_rcu(head, func)
+#define rcu_barrier_sched rcu_barrier
+static inline void rcu_note_context_switch(int cpu) { }
+static inline void exit_rcu(void) { }
+#define synchronize_sched_expedited synchronize_sched
+#define synchronize_rcu_expedited synchronize_sched
+#define synchronize_sched synchronize_rcu
+#define synchronize_rcu_bh synchronize_rcu
+int rcu_needs_cpu(int cpu);
+static inline long rcu_batches_completed(void)
+{
+        return 0;
+}
+#define rcu_batches_completed_bh rcu_batches_completed
+static inline void rcu_bh_force_quiescent_state(void) { }
+static inline void rcu_sched_force_quiescent_state(void) { }
+static inline void rcu_force_quiescent_state(void) { }
+static inline void rcu_sched_qs(int cpu) {}
+static inline void rcu_bh_qs(int cpu) {}
+static inline void rcu_cpu_stall_reset(void) { }
+static inline void rcu_virt_note_context_switch(int cpu) { }
+
+#ifdef CONFIG_DEBUG_LOCK_ALLOC
+extern int rcu_scheduler_active __read_mostly;
+extern void rcu_scheduler_starting(void);
+#else /* #ifdef CONFIG_DEBUG_LOCK_ALLOC */
+static inline void rcu_scheduler_starting(void) { }
+#endif /* #else #ifdef CONFIG_DEBUG_LOCK_ALLOC */
+
+#else /* #ifdef CONFIG_EJ_RCU_SONY */
+
+/*
+ * struct rcu_head - callback structure for use with RCU
+ * @next: next update requests in a list
+ * @func: actual update function to call after the grace period.
+ */
+struct rcu_head {
+	struct rcu_head *next;
+	void (*func)(struct rcu_head *head);
+};
+/* Exported common interfaces */
+extern void call_rcu_sched(struct rcu_head *head,
+			   void (*func)(struct rcu_head *rcu));
+extern void synchronize_sched(void);
+static inline void rcu_in_timer(void) {}
+
+#endif /* #else #ifdef CONFIG_EJ_RCU_SONY */
+
 #ifdef CONFIG_RCU_TORTURE_TEST
 extern int rcutorture_runnable; /* for sysctl */
 #endif /* #ifdef CONFIG_RCU_TORTURE_TEST */
@@ -64,21 +131,22 @@ static inline void rcutorture_record_progress(unsigned long vernum)
 #define ULONG_CMP_GE(a, b)	(ULONG_MAX / 2 >= (a) - (b))
 #define ULONG_CMP_LT(a, b)	(ULONG_MAX / 2 < (a) - (b))
 
-/**
- * struct rcu_head - callback structure for use with RCU
- * @next: next update requests in a list
- * @func: actual update function to call after the grace period.
- */
-struct rcu_head {
-	struct rcu_head *next;
-	void (*func)(struct rcu_head *head);
-};
-
-/* Exported common interfaces */
-extern void call_rcu_sched(struct rcu_head *head,
-			   void (*func)(struct rcu_head *rcu));
-extern void synchronize_sched(void);
+#ifdef CONFIG_PREEMPT_RT_FULL
+# define rcu_barrier_bh		rcu_barrier
+#else
 extern void rcu_barrier_bh(void);
+#endif
+
+#ifdef CONFIG_EJ_RCU_SONY
+static inline int  sched_rcu_preempt_depth(void) { return 0; }
+#ifdef CONFIG_NO_HZ
+# define rcu_enter_nohz()       do { } while (0)
+# define rcu_exit_nohz()        do { } while (0)
+#endif
+void synchronize_rcu(void);
+
+#else /* #ifdef CONFIG_EJ_RCU_SONY */
+
 extern void rcu_barrier_sched(void);
 
 static inline void __rcu_read_lock_bh(void)
@@ -104,6 +172,11 @@ void synchronize_rcu(void);
  * types of kernel builds, the rcu_read_lock() nesting depth is unknowable.
  */
 #define rcu_preempt_depth() (current->rcu_read_lock_nesting)
+#ifndef CONFIG_PREEMPT_RT_FULL
+#define sched_rcu_preempt_depth()	rcu_preempt_depth()
+#else
+static inline int sched_rcu_preempt_depth(void) { return 0; }
+#endif
 
 #else /* #ifdef CONFIG_PREEMPT_RCU */
 
@@ -127,7 +200,9 @@ static inline int rcu_preempt_depth(void)
 	return 0;
 }
 
-#endif /* #else #ifdef CONFIG_PREEMPT_RCU */
+#define sched_rcu_preempt_depth()	rcu_preempt_depth()
+
+#endif /* #ifdef CONFIG_PREEMPT_RCU */
 
 /* Internal to kernel */
 extern void rcu_sched_qs(int cpu);
@@ -151,12 +226,13 @@ static inline void rcu_exit_nohz(void)
 }
 
 #endif /* #else #ifdef CONFIG_NO_HZ */
+#endif /* #else #ifdef CONFIG_EJ_RCU_SONY */
 
 #if defined(CONFIG_TREE_RCU) || defined(CONFIG_TREE_PREEMPT_RCU)
 #include <linux/rcutree.h>
 #elif defined(CONFIG_TINY_RCU) || defined(CONFIG_TINY_PREEMPT_RCU)
 #include <linux/rcutiny.h>
-#else
+#elif !defined(CONFIG_EJ_RCU_SONY)
 #error "Unknown RCU implementation specified to kernel configuration"
 #endif
 
@@ -179,7 +255,7 @@ static inline void destroy_rcu_head_on_stack(struct rcu_head *head)
 }
 #endif	/* #else !CONFIG_DEBUG_OBJECTS_RCU_HEAD */
 
-#ifdef CONFIG_DEBUG_LOCK_ALLOC
+#if defined(CONFIG_DEBUG_LOCK_ALLOC) && !defined(CONFIG_EJ_RCU_SONY)
 
 extern struct lockdep_map rcu_lock_map;
 # define rcu_read_acquire() \
@@ -222,7 +298,14 @@ static inline int rcu_read_lock_held(void)
  * rcu_read_lock_bh_held() is defined out of line to avoid #include-file
  * hell.
  */
+#ifdef CONFIG_PREEMPT_RT_FULL
+static inline int rcu_read_lock_bh_held(void)
+{
+	return rcu_read_lock_held();
+}
+#else
 extern int rcu_read_lock_bh_held(void);
+#endif
 
 /**
  * rcu_read_lock_sched_held() - might we be in RCU-sched read-side critical section?
@@ -257,7 +340,7 @@ static inline int rcu_read_lock_sched_held(void)
 }
 #endif /* #else #ifdef CONFIG_PREEMPT */
 
-#else /* #ifdef CONFIG_DEBUG_LOCK_ALLOC */
+#else /* #if defined(CONFIG_DEBUG_LOCK_ALLOC) && !defined(CONFIG_EJ_RCU_SONY) */
 
 # define rcu_read_acquire()		do { } while (0)
 # define rcu_read_release()		do { } while (0)
@@ -288,7 +371,63 @@ static inline int rcu_read_lock_sched_held(void)
 }
 #endif /* #else #ifdef CONFIG_PREEMPT */
 
-#endif /* #else #ifdef CONFIG_DEBUG_LOCK_ALLOC */
+#endif /* #if defined(CONFIG_DEBUG_LOCK_ALLOC) && !defined(CONFIG_EJ_RCU_SONY) */
+
+
+#ifdef CONFIG_EJ_RCU_SONY
+#define __rcu_dereference_check(p, c, space) rcu_dereference(p)
+#define rcu_lockdep_assert(c) do { } while (0)
+#define rcu_access_pointer(p) rcu_dereference(p)
+#define rcu_dereference_check(p, c) rcu_dereference(p)
+#define rcu_dereference_bh_check(p, c) rcu_dereference(p)
+#define rcu_dereference_sched_check(p, c) rcu_dereference(p)
+#define rcu_dereference_raw(p) rcu_dereference(p)
+#define rcu_access_index(p) rcu_dereference(p)
+#define rcu_dereference_index_check(p, c) rcu_dereference(p)
+#define rcu_dereference_protected(p, c) rcu_dereference(p)
+#define rcu_dereference_bh_protected(p, c) rcu_dereference(p)
+#define rcu_dereference_sched_protected(p, c) rcu_dereference(p)
+#define rcu_dereference(p) p
+#define rcu_dereference_bh(p) rcu_dereference(p)
+#define rcu_dereference_sched(p) rcu_dereference(p)
+extern atomic_t rcu_cnt;
+static inline void rcu_read_lock(void)
+{
+	atomic_inc(&rcu_cnt);
+}
+
+void __rcu_read_unlock(void);
+static inline void rcu_read_unlock(void)
+{
+	if (atomic_dec_and_test(&rcu_cnt)) {
+#ifndef CONFIG_EJ_RCU_SONY_BATCH_MODE
+		__rcu_read_unlock();
+#endif
+	}
+}
+static inline notrace void rcu_read_lock_notrace(void)
+{
+	atomic_inc(&rcu_cnt);
+}
+
+void __rcu_read_unlock(void);
+static inline notrace void rcu_read_unlock_notrace(void)
+{
+	if (atomic_dec_and_test(&rcu_cnt)) {
+#ifndef CONFIG_EJ_RCU_SONY_BATCH_MODE
+		__rcu_read_unlock();
+#endif
+	}
+}
+#define rcu_read_lock_bh() do { local_bh_disable(); rcu_read_lock(); } while( 0 )
+#define rcu_read_unlock_bh() do { rcu_read_unlock(); local_bh_enable(); } while( 0 )
+#define rcu_read_lock_sched() preempt_disable()
+#define rcu_read_unlock_sched() preempt_enable()
+#define rcu_read_lock_sched_notrace() preempt_disable_notrace()
+#define rcu_read_unlock_sched_notrace() preempt_enable_notrace()
+#define rcu_assign_pointer(p, v) (p) = (v)
+
+#else /* #ifdef CONFIG_EJ_RCU_SONY */
 
 #ifdef CONFIG_PROVE_RCU
 
@@ -594,6 +733,12 @@ static inline void rcu_read_lock(void)
 	rcu_read_acquire();
 }
 
+static inline notrace void rcu_read_lock_notrace(void)
+{
+	__rcu_read_lock();
+	__acquire(RCU);
+	rcu_read_acquire();
+}
 /*
  * So where is rcu_write_lock()?  It does not exist, as there is no
  * way for writers to lock out RCU readers.  This is a feature, not
@@ -616,6 +761,12 @@ static inline void rcu_read_unlock(void)
 	__rcu_read_unlock();
 }
 
+static inline notrace void rcu_read_unlock_notrace(void)
+{
+	rcu_read_release();
+	__release(RCU);
+	__rcu_read_unlock();
+}
 /**
  * rcu_read_lock_bh() - mark the beginning of an RCU-bh critical section
  *
@@ -631,8 +782,13 @@ static inline void rcu_read_unlock(void)
 static inline void rcu_read_lock_bh(void)
 {
 	__rcu_read_lock_bh();
+
+#ifdef CONFIG_PREEMPT_RT_FULL
+	rcu_read_lock();
+#else
 	__acquire(RCU_BH);
 	rcu_read_acquire_bh();
+#endif
 }
 
 /*
@@ -642,8 +798,12 @@ static inline void rcu_read_lock_bh(void)
  */
 static inline void rcu_read_unlock_bh(void)
 {
+#ifdef CONFIG_PREEMPT_RT_FULL
+	rcu_read_unlock();
+#else
 	rcu_read_release_bh();
 	__release(RCU_BH);
+#endif
 	__rcu_read_unlock_bh();
 }
 
@@ -706,6 +866,7 @@ static inline notrace void rcu_read_unlock_sched_notrace(void)
  */
 #define rcu_assign_pointer(p, v) \
 	__rcu_assign_pointer((p), (v), __rcu)
+#endif /* #else #ifdef CONFIG_EJ_RCU_SONY */
 
 /**
  * RCU_INIT_POINTER() - initialize an RCU protected pointer
@@ -725,7 +886,7 @@ struct rcu_synchronize {
 
 extern void wakeme_after_rcu(struct rcu_head  *head);
 
-#ifdef CONFIG_PREEMPT_RCU
+#if defined(CONFIG_PREEMPT_RCU) || defined(CONFIG_EJ_RCU_SONY)
 
 /**
  * call_rcu() - Queue an RCU callback for invocation after a grace period.
@@ -743,13 +904,16 @@ extern void wakeme_after_rcu(struct rcu_head  *head);
 extern void call_rcu(struct rcu_head *head,
 			      void (*func)(struct rcu_head *head));
 
-#else /* #ifdef CONFIG_PREEMPT_RCU */
+#else /* !#if defined  CONFIG_PREEMPT_RCU || CONFIG_EJ_RCU_SONY */
 
 /* In classic RCU, call_rcu() is just call_rcu_sched(). */
 #define	call_rcu	call_rcu_sched
 
 #endif /* #else #ifdef CONFIG_PREEMPT_RCU */
 
+#ifdef CONFIG_PREEMPT_RT_FULL
+#define call_rcu_bh	call_rcu
+#else
 /**
  * call_rcu_bh() - Queue an RCU for invocation after a quicker grace period.
  * @head: structure to be used for queueing the RCU updates.
@@ -770,6 +934,7 @@ extern void call_rcu(struct rcu_head *head,
  */
 extern void call_rcu_bh(struct rcu_head *head,
 			void (*func)(struct rcu_head *head));
+#endif
 
 /*
  * debug_rcu_head_queue()/debug_rcu_head_unqueue() are used internally

@@ -1,3 +1,4 @@
+/* 2009-04-27: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/timex.h
  *
@@ -15,6 +16,12 @@
 #include <mach/timex.h>
 
 typedef unsigned long cycles_t;
+
+#ifndef mach_read_cycles
+ #define mach_read_cycles() (0)
+ #define mach_cycles_to_usecs(d) (d)
+ #define mach_usecs_to_cycles(d) (d)
+#endif
 
 static inline cycles_t get_cycles (void)
 {

@@ -62,6 +62,7 @@ struct aer_err_source {
 
 struct aer_rpc {
 	struct pcie_device *rpd;	/* Root Port device */
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 	struct work_struct dpc_handler;
 	struct aer_err_source e_sources[AER_ERROR_SOURCES_MAX];
 	unsigned short prod_idx;	/* Error Producer Index */
@@ -77,6 +78,7 @@ struct aer_rpc {
 					 * root port hierarchy
 					 */
 	wait_queue_head_t wait_release;
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 };
 
 struct aer_broadcast_data {

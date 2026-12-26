@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Completely Fair Scheduling (CFS) Class (SCHED_NORMAL/SCHED_BATCH)
  *
@@ -23,6 +24,18 @@
 #include <linux/latencytop.h>
 #include <linux/sched.h>
 #include <linux/cpumask.h>
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+/*
+ * numbers of all tasks belonged to fair_sched_class
+ */
+static atomic_t fair_nr_all __read_mostly = ATOMIC_INIT(0);
+
+#define print_nr() \
+	pr_debug("%s: all = %d\n", __func__, atomic_read(&fair_nr_all))
+#define fair_dec_nr_queued() do{atomic_dec(&fair_nr_all);print_nr();}while(0)
+#define fair_inc_nr_queued() do{atomic_inc(&fair_nr_all);print_nr();}while(0)
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 
 /*
  * Targeted preemption latency for CPU-bound tasks:
@@ -481,8 +494,10 @@ int sched_proc_update_handler(struct ctl_table *table, int write,
 static inline unsigned long
 calc_delta_fair(unsigned long delta, struct sched_entity *se)
 {
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	if (unlikely(se->load.weight != NICE_0_LOAD))
 		delta = calc_delta_mine(delta, NICE_0_LOAD, &se->load);
+#endif
 
 	return delta;
 }
@@ -518,6 +533,7 @@ static u64 sched_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
 	u64 slice = __sched_period(cfs_rq->nr_running + !se->on_rq);
 
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	for_each_sched_entity(se) {
 		struct load_weight *load;
 		struct load_weight lw;
@@ -533,6 +549,7 @@ static u64 sched_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		}
 		slice = calc_delta_mine(slice, se->load.weight, load);
 	}
+#endif
 	return slice;
 }
 
@@ -549,6 +566,8 @@ static u64 sched_vslice(struct cfs_rq *cfs_rq, struct sched_entity *se)
 static void update_cfs_load(struct cfs_rq *cfs_rq, int global_update);
 static void update_cfs_shares(struct cfs_rq *cfs_rq);
 
+#define us2ns(ns) ((ns) * 1000)
+
 /*
  * Update the current task's runtime statistics. Skip current tasks that
  * are not in our scheduling class.
@@ -557,6 +576,17 @@ static inline void
 __update_curr(struct cfs_rq *cfs_rq, struct sched_entity *curr,
 	      unsigned long delta_exec)
 {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	curr->delta_exec += delta_exec;
+	if (unlikely(curr->delta_exec > sysctl_sched_min_granularity)) {
+		curr->vruntime += delta_exec * atomic_read(&fair_nr_all)
+				/ NR_CPUS;
+		curr->vruntime += us2ns(task_of(curr)->static_prio
+					- MAX_RT_PRIO);
+		curr->sum_exec_runtime += curr->delta_exec;
+		curr->delta_exec = 0;
+	}
+#else
 	unsigned long delta_exec_weighted;
 
 	schedstat_set(curr->statistics.exec_max,
@@ -568,6 +598,7 @@ __update_curr(struct cfs_rq *cfs_rq, struct sched_entity *curr,
 
 	curr->vruntime += delta_exec_weighted;
 	update_min_vruntime(cfs_rq);
+#endif
 
 #if defined CONFIG_SMP && defined CONFIG_FAIR_GROUP_SCHED
 	cfs_rq->load_unacc_exec_time += delta_exec;
@@ -683,6 +714,10 @@ add_cfs_task_weight(struct cfs_rq *cfs_rq, unsigned long weight)
 static void
 account_entity_enqueue(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (entity_is_task(se))
+		list_add(&se->group_node, &cfs_rq->tasks);
+#else
 	update_load_add(&cfs_rq->load, se->load.weight);
 	if (!parent_entity(se))
 		inc_cpu_load(rq_of(cfs_rq), se->load.weight);
@@ -690,12 +725,17 @@ account_entity_enqueue(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		add_cfs_task_weight(cfs_rq, se->load.weight);
 		list_add(&se->group_node, &cfs_rq->tasks);
 	}
+#endif
 	cfs_rq->nr_running++;
 }
 
 static void
 account_entity_dequeue(struct cfs_rq *cfs_rq, struct sched_entity *se)
 {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (entity_is_task(se))
+		list_del_init(&se->group_node);
+#else
 	update_load_sub(&cfs_rq->load, se->load.weight);
 	if (!parent_entity(se))
 		dec_cpu_load(rq_of(cfs_rq), se->load.weight);
@@ -703,6 +743,7 @@ account_entity_dequeue(struct cfs_rq *cfs_rq, struct sched_entity *se)
 		add_cfs_task_weight(cfs_rq, -se->load.weight);
 		list_del_init(&se->group_node);
 	}
+#endif
 	cfs_rq->nr_running--;
 }
 
@@ -1363,7 +1404,11 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 		dequeue_entity(cfs_rq, se, flags);
 
 		/* Don't dequeue parent if it has other entities besides us */
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+		if (cfs_rq->nr_running) {
+#else
 		if (cfs_rq->load.weight) {
+#endif
 			/*
 			 * Bias pick_next to pick a task from this cfs_rq, as
 			 * p is sleeping when it is within its sched_slice.
@@ -1384,6 +1429,12 @@ static void dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
 
 	hrtick_update(rq);
 }
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
+#define JIFFIES_TO_NS(TIME)	((TIME) * (1000000000 / HZ))
+
+#endif
 
 #ifdef CONFIG_SMP
 
@@ -1460,6 +1511,88 @@ static inline unsigned long effective_load(struct task_group *tg, int cpu,
 }
 
 #endif
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
+#define ms2ns(ns) ((ns) * 1000000)
+
+static unsigned long cpu_left_power(struct rq *rq, int load_idx)
+{
+	/* RT is 1.25 important than normal */
+	unsigned long used_power = rq->cpu_load[load_idx] * 5 / 4;
+	unsigned long all_power = JIFFIES_TO_NS(1);
+	if (all_power > used_power)
+		return all_power - used_power;
+	else {
+		pr_debug(KERN_DEBUG "load_idx=%d used=%ld of %ld\n", load_idx, used_power, all_power);
+		return 0;
+	}
+}
+
+static unsigned long per_tsk_power(struct rq *rq, unsigned long left_power)
+{
+	unsigned long nr_running = rq->cfs.nr_running;
+
+	if (!nr_running)
+		nr_running = 1;
+
+	return left_power / nr_running;
+}
+
+static int find_idlest_cpu(int this_cpu, struct task_struct *p, int load_idx)
+{
+	struct rq *this_rq = cpu_rq(this_cpu);
+	int idlest_cpu = this_cpu;
+	int cpu;
+	unsigned long this_tsk_power, this_left_power;
+	unsigned long max_tsk_power;
+
+	this_left_power = cpu_left_power(this_rq, load_idx);
+	this_tsk_power = per_tsk_power(this_rq, this_left_power);
+	max_tsk_power = this_tsk_power + ms2ns(1);
+
+	for_each_online_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+		unsigned long left_power, tsk_power;
+
+		if (!cpu_isset(cpu, p->cpus_allowed))
+			continue;
+
+		if (cpu == this_cpu)
+			continue;
+
+		left_power = cpu_left_power(rq, load_idx);
+		tsk_power = per_tsk_power(rq, left_power);
+		if (tsk_power > max_tsk_power) {
+			idlest_cpu = cpu;
+			max_tsk_power = tsk_power;
+		}
+	}
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu &&
+	    (!sched_trcomm || !strncmp(p->comm, sched_trcomm, strlen(sched_trcomm)))) {
+		ksprintf("fic:%s:%d:this=%d:idlest=%d\n", p->comm, p->pid, this_cpu, idlest_cpu);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+	if (idlest_cpu != this_cpu) {
+		pr_debug(KERN_DEBUG "%s: %d->%d\n", __func__, this_cpu, idlest_cpu);
+	}
+
+	return idlest_cpu;
+}
+
+static int
+select_task_rq_fair(struct task_struct *p, int sd_flag, int wake_flags)
+{
+	int this_cpu = task_cpu(p);
+	int load_idx;
+
+	load_idx = (wake_flags & SD_BALANCE_WAKE) ? 1 : 2;
+	return find_idlest_cpu(this_cpu, p, load_idx);
+}
+
+#else /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 
 static int wake_affine(struct sched_domain *sd, struct task_struct *p, int sync)
 {
@@ -1565,7 +1698,7 @@ find_idlest_group(struct sched_domain *sd, struct task_struct *p,
 
 		/* Skip over this group if it has no CPUs allowed */
 		if (!cpumask_intersects(sched_group_cpus(group),
-					&p->cpus_allowed))
+					tsk_cpus_allowed(p)))
 			continue;
 
 		local_group = cpumask_test_cpu(this_cpu,
@@ -1611,7 +1744,7 @@ find_idlest_cpu(struct sched_group *group, struct task_struct *p, int this_cpu)
 	int i;
 
 	/* Traverse only the allowed CPUs */
-	for_each_cpu_and(i, sched_group_cpus(group), &p->cpus_allowed) {
+	for_each_cpu_and(i, sched_group_cpus(group), tsk_cpus_allowed(p)) {
 		load = weighted_cpuload(i);
 
 		if (load < min_load || (load == min_load && i == this_cpu)) {
@@ -1655,7 +1788,7 @@ static int select_idle_sibling(struct task_struct *p, int target)
 		if (!(sd->flags & SD_SHARE_PKG_RESOURCES))
 			break;
 
-		for_each_cpu_and(i, sched_domain_span(sd), &p->cpus_allowed) {
+		for_each_cpu_and(i, sched_domain_span(sd), tsk_cpus_allowed(p)) {
 			if (idle_cpu(i)) {
 				target = i;
 				break;
@@ -1698,7 +1831,7 @@ select_task_rq_fair(struct task_struct *p, int sd_flag, int wake_flags)
 	int sync = wake_flags & WF_SYNC;
 
 	if (sd_flag & SD_BALANCE_WAKE) {
-		if (cpumask_test_cpu(cpu, &p->cpus_allowed))
+		if (cpumask_test_cpu(cpu, tsk_cpus_allowed(p)))
 			want_affine = 1;
 		new_cpu = prev_cpu;
 	}
@@ -1803,6 +1936,8 @@ unlock:
 
 	return new_cpu;
 }
+
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 #endif /* CONFIG_SMP */
 
 static unsigned long
@@ -2039,6 +2174,9 @@ static bool yield_to_task_fair(struct rq *rq, struct task_struct *p, bool preemp
  * Fair scheduling class load-balancing methods:
  */
 
+#if !defined(CONFIG_EJ_SS_O1_LOAD_BALANCE) || \
+	!defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ)
+
 /*
  * pull_task - move a task from a remote runqueue to the local runqueue.
  * Both runqueues must be locked.
@@ -2047,10 +2185,12 @@ static void pull_task(struct rq *src_rq, struct task_struct *p,
 		      struct rq *this_rq, int this_cpu)
 {
 	deactivate_task(src_rq, p, 0);
+	mt_pull_task(p, this_cpu);
 	set_task_cpu(p, this_cpu);
 	activate_task(this_rq, p, 0);
 	check_preempt_curr(this_rq, p, 0);
 }
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE || !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 /*
  * can_migrate_task - may task p from runqueue rq be migrated to this_cpu?
@@ -2067,14 +2207,24 @@ int can_migrate_task(struct task_struct *p, struct rq *rq, int this_cpu,
 	 * 2) cannot be migrated to this CPU due to cpus_allowed, or
 	 * 3) are cache-hot on their current CPU.
 	 */
-	if (!cpumask_test_cpu(this_cpu, &p->cpus_allowed)) {
+	if (!cpumask_test_cpu(this_cpu, tsk_cpus_allowed(p))) {
 		schedstat_inc(p, se.statistics.nr_failed_migrations_affine);
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("cmt:%s:%d:this=%d,not allowed\n", p->comm, p->pid, this_cpu);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 		return 0;
 	}
 	*all_pinned = 0;
 
 	if (task_running(rq, p)) {
 		schedstat_inc(p, se.statistics.nr_failed_migrations_running);
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("cmt:%s:%d:this=%d,running\n", p->comm, p->pid, this_cpu);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 		return 0;
 	}
 
@@ -2093,16 +2243,32 @@ int can_migrate_task(struct task_struct *p, struct rq *rq, int this_cpu,
 			schedstat_inc(p, se.statistics.nr_forced_migrations);
 		}
 #endif
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("cmt:%s:%d:this=%d,tsk_cache_hot=%d,balance_failed=%d,nice_tries=%d:OK\n", p->comm, p->pid, this_cpu, tsk_cache_hot, sd->nr_balance_failed, sd->cache_nice_tries);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 		return 1;
 	}
 
 	if (tsk_cache_hot) {
 		schedstat_inc(p, se.statistics.nr_failed_migrations_hot);
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("cmt:%s:%d:this=%d,tsk_cache_hot\n", p->comm, p->pid, this_cpu);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 		return 0;
 	}
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu) {
+		ksprintf("cmt:%s:%d:this=%d:OK\n", p->comm, p->pid, this_cpu);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 	return 1;
 }
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 /*
  * move_one_task tries to move exactly one task from busiest to this_rq, as
  * part of active balancing operations within "domain".
@@ -2138,6 +2304,9 @@ move_one_task(struct rq *this_rq, int this_cpu, struct rq *busiest,
 
 	return 0;
 }
+#endif  /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+#ifndef CONFIG_EJ_SS_O1_LOAD_BALANCE
 
 static unsigned long
 balance_tasks(struct rq *this_rq, int this_cpu, struct rq *busiest,
@@ -2165,6 +2334,7 @@ balance_tasks(struct rq *this_rq, int this_cpu, struct rq *busiest,
 		pulled++;
 		rem_load_move -= p->se.load.weight;
 
+		pr_debug("task %s moved to cpu%d\n", p->comm, this_cpu);
 #ifdef CONFIG_PREEMPT
 		/*
 		 * NEWIDLE balancing is a source of latency, so preemptible
@@ -2172,6 +2342,10 @@ balance_tasks(struct rq *this_rq, int this_cpu, struct rq *busiest,
 		 * the critical section.
 		 */
 		if (idle == CPU_NEWLY_IDLE)
+			break;
+
+		if (raw_spin_is_contended(&this_rq->lock) ||
+		    raw_spin_is_contended(&busiest->lock))
 			break;
 #endif
 
@@ -2190,8 +2364,11 @@ out:
 	 */
 	schedstat_add(sd, lb_gained[idle], pulled);
 
+	pr_debug("weight %lu moved\n", max_load_move - rem_load_move);
 	return max_load_move - rem_load_move;
 }
+
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 /*
@@ -2277,6 +2454,20 @@ load_balance_fair(struct rq *this_rq, int this_cpu, struct rq *busiest,
 		rem_load_move -= moved_load;
 		if (rem_load_move < 0)
 			break;
+
+#ifdef CONFIG_PREEMPT
+		/*
+		 * NEWIDLE balancing is a source of latency, so preemptible
+		 * kernels will stop after the first task is pulled to minimize
+		 * the critical section.
+		 */
+		if (idle == CPU_NEWLY_IDLE && this_rq->nr_running)
+			break;
+
+		if (raw_spin_is_contended(&this_rq->lock) ||
+		    raw_spin_is_contended(&busiest->lock))
+			break;
+#endif
 	}
 	rcu_read_unlock();
 
@@ -2287,6 +2478,7 @@ static inline void update_shares(int cpu)
 {
 }
 
+#ifndef CONFIG_EJ_SS_O1_LOAD_BALANCE
 static unsigned long
 load_balance_fair(struct rq *this_rq, int this_cpu, struct rq *busiest,
 		  unsigned long max_load_move,
@@ -2297,7 +2489,116 @@ load_balance_fair(struct rq *this_rq, int this_cpu, struct rq *busiest,
 			max_load_move, sd, idle, all_pinned,
 			&busiest->cfs);
 }
+
+#else /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
+
+static struct task_struct
+*pull_one_task(int this_cpu, struct rq *busiest, void *arg,
+	       struct sched_domain *sd, enum cpu_idle_type idle)
+{
+	struct task_struct *p, *n;
+	int pinned = 0;
+	struct cfs_rq *cfs_rq = (struct cfs_rq *)arg;
+
+	list_for_each_entry_safe(p, n, &cfs_rq->tasks, se.group_node) {
+
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu) {
+		ksprintf("pot:%s:%d:this=%d:(%03lx),%d\n", p->comm, p->pid, this_cpu, p->state, p->se.on_rq);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+		if (!can_migrate_task(p, busiest, this_cpu, sd, idle, &pinned))
+			continue;
+
+		/*
+		 * if task is not in TASK_RUNNING state, don't migrate
+		 * to avoid possible race conditions with try_to_wake_up()
+		 */
+		if (p->state)
+			continue;
+
+		/* it must be FAIR */
+		dequeue_task_fair(busiest, p, 0);
+		dec_nr_running(busiest);
+		/* make it disappeared temporarily */
+		p->on_rq = 0;
+		/* this must be the last */
+		mt_pull_one_task(p, this_cpu);
+		set_task_cpu(p, this_cpu);
+
+		get_task_struct(p);
+		return p;
+	}
+
+	return NULL;
+}
+
+static void push_one_task(struct rq *this_rq, struct task_struct *p)
+{
+	if(!p->on_rq && !(p->state & TASK_DEAD)) {
+#ifdef CONFIG_SMP
+		BUG_ON(task_cpu(p) != this_rq->cpu);
 #endif
+		/* task may be promoted during migration */
+		activate_task(this_rq, p, 0);
+		p->on_rq = 1;
+		check_preempt_curr(this_rq, p, 0);
+	}
+}
+
+
+static unsigned long
+load_balance_fair(struct rq *this_rq, int this_cpu, struct rq *busiest,
+		  unsigned long max_load_move, struct sched_domain *sd,
+		  enum cpu_idle_type idle, int *all_pinned)
+{
+	unsigned long load_moved;
+
+#ifdef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
+	WARN_ON_ONCE(irqs_disabled());
+#endif /* CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+	for (load_moved=0;load_moved < max_load_move;) {
+		struct rq *rq;
+		struct task_struct *p;
+		unsigned long flags;
+
+		raw_spin_lock_irqsave(&busiest->lock, flags);
+		p = pull_one_task(this_cpu, busiest, &busiest->cfs, sd, idle);
+		raw_spin_unlock_irqrestore(&busiest->lock, flags);
+
+		if (!p) {
+			break;
+		}
+
+		if(unlikely(p->on_rq))
+			continue;
+
+		load_moved += p->se.load.weight;
+
+		rq = task_rq_lock(p, &flags);
+		push_one_task(rq, p);
+		task_rq_unlock(rq, p, &flags);
+
+		put_task_struct(p);
+	}
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu) {
+		ksprintf("lbf:%d:from=%d:n=%d(%d)\n", this_cpu,
+			 cpu_of(busiest), load_moved, max_load_move);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+	if (!load_moved) *all_pinned = 1;
+	return load_moved;
+}
+
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
+
+#endif
+
+#ifndef CONFIG_EJ_SS_O1_LOAD_BALANCE
 
 /*
  * move_tasks tries to move up to max_load_move weighted load from busiest to
@@ -2337,6 +2638,113 @@ static int move_tasks(struct rq *this_rq, int this_cpu, struct rq *busiest,
 
 	return total_load_moved > 0;
 }
+
+#else /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
+
+static int move_tasks(struct rq *this_rq, int this_cpu, struct rq *busiest,
+		      unsigned long max_load_move,
+		      struct sched_domain *sd, enum cpu_idle_type idle,
+		      int *all_pinned)
+{
+	int moved = load_balance_fair(this_rq, this_cpu, busiest,
+			max_load_move, sd, idle, all_pinned);
+
+	return moved > 0;
+}
+
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
+static struct rq * find_sd_busiest_rq(struct sched_domain *sd, int this_cpu,
+		   unsigned long *imbalance, enum cpu_idle_type idle,
+		   const struct cpumask *cpus, int *balance)
+{
+	struct rq *this_rq = cpu_rq(this_cpu);
+	int cpu;
+	int busiest_cpu = this_cpu;
+	int load_idx;
+	unsigned long busiest_nr_running = 0, busiest_left_power = 0;
+	unsigned long this_tsk_power, this_left_power, this_nr_running;
+	unsigned long min_tsk_power;
+
+	if (idle == CPU_NOT_IDLE)
+		load_idx = sd->busy_idx;
+	else if (idle == CPU_NEWLY_IDLE)
+		load_idx = sd->newidle_idx;
+	else
+		load_idx = sd->idle_idx;
+
+	*imbalance = 0;
+
+	this_left_power = cpu_left_power(this_rq, load_idx);
+	if (!this_left_power)
+		return NULL;
+
+	this_tsk_power = per_tsk_power(this_rq, this_left_power);
+	if (!this_tsk_power)
+		return NULL;
+
+	this_nr_running = this_rq->nr_running;
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu) {
+		ksprintf("fbr:%d:lp=%lu,tp=%lu,nr=%lu\n", this_cpu,
+			 this_left_power, this_tsk_power, this_nr_running);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+	min_tsk_power = this_tsk_power;
+
+	for_each_online_cpu(cpu) {
+		struct rq *rq = cpu_rq(cpu);
+		unsigned long left_power = cpu_left_power(rq, load_idx);
+		unsigned long tsk_power = per_tsk_power(rq, left_power);
+
+		if (!cpu_isset(cpu, *cpus))
+			continue;
+
+		if (cpu == this_cpu)
+			continue;
+
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("fbr:%d:%d:lp=%lu,tp=%lu,nr=%lu\n",
+				 this_cpu, cpu, left_power, tsk_power,
+				 cpu_rq(cpu)->nr_running);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+		if (tsk_power < min_tsk_power) {
+			busiest_cpu = cpu;
+			busiest_nr_running = rq->nr_running;
+			busiest_left_power = left_power;
+			min_tsk_power = tsk_power;
+		}
+	}
+
+	if (busiest_cpu != this_cpu) {
+		unsigned long nr_to_move;
+		nr_to_move = busiest_left_power * (busiest_nr_running + this_nr_running);
+		nr_to_move /= (busiest_left_power + this_left_power);
+		nr_to_move = busiest_nr_running - nr_to_move;
+		*imbalance = nr_to_move;
+		if (nr_to_move) {
+			pr_debug(KERN_DEBUG "CPU %d: move %ld from cpu %d [%ld,%ld] [%ld,%ld]\n",
+				this_cpu, nr_to_move, busiest_cpu, busiest_left_power, busiest_nr_running, this_left_power, this_nr_running);
+#ifdef CONFIG_EJ_SCHED_DEBUG
+			if (trace_cpu) {
+				ksprintf("fbr:%d:from=%d:n=%ld\n", this_cpu,
+					 busiest_cpu, nr_to_move);
+			}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+			return cpu_rq(busiest_cpu);
+		}
+	}
+
+	return NULL;
+}
+
+#else /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 
 /********** Helpers for find_busiest_group ************************/
 /*
@@ -3277,6 +3685,35 @@ find_busiest_queue(struct sched_domain *sd, struct sched_group *group,
 	return busiest;
 }
 
+static struct rq * find_sd_busiest_rq(struct sched_domain *sd, int this_cpu,
+		   unsigned long *imbalance, enum cpu_idle_type idle,
+		   const struct cpumask *cpus, int *balance)
+{
+	struct sched_group *group;
+	struct rq *busiest = NULL;
+
+	group = find_busiest_group(sd, this_cpu, imbalance, idle, cpus, balance);
+
+	if (balance && *balance == 0)
+		goto out_balanced;
+
+	if (!group) {
+		schedstat_inc(sd, lb_nobusyg[idle]);
+		goto out_balanced;
+	}
+
+	busiest = find_busiest_queue(sd, group, idle, *imbalance, cpus);
+	if (!busiest) {
+		schedstat_inc(sd, lb_nobusyq[idle]);
+		goto out_balanced;
+	}
+
+out_balanced:
+	return busiest;
+}
+
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
+
 /*
  * Max backoff if we encounter pinned tasks. Pretty arbitrary value, but
  * so long as it is large enough.
@@ -3325,7 +3762,9 @@ static int need_active_balance(struct sched_domain *sd, int idle,
 	return unlikely(sd->nr_balance_failed > sd->cache_nice_tries+2);
 }
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 static int active_load_balance_cpu_stop(void *data);
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 /*
  * Check this_cpu to ensure it is balanced within domain. Attempt to move
@@ -3336,7 +3775,6 @@ static int load_balance(int this_cpu, struct rq *this_rq,
 			int *balance)
 {
 	int ld_moved, all_pinned = 0, active_balance = 0;
-	struct sched_group *group;
 	unsigned long imbalance;
 	struct rq *busiest;
 	unsigned long flags;
@@ -3347,22 +3785,14 @@ static int load_balance(int this_cpu, struct rq *this_rq,
 	schedstat_inc(sd, lb_count[idle]);
 
 redo:
-	group = find_busiest_group(sd, this_cpu, &imbalance, idle,
+	busiest = find_sd_busiest_rq(sd, this_cpu, &imbalance, idle,
 				   cpus, balance);
 
 	if (*balance == 0)
 		goto out_balanced;
 
-	if (!group) {
-		schedstat_inc(sd, lb_nobusyg[idle]);
+	if (!busiest)
 		goto out_balanced;
-	}
-
-	busiest = find_busiest_queue(sd, group, idle, imbalance, cpus);
-	if (!busiest) {
-		schedstat_inc(sd, lb_nobusyq[idle]);
-		goto out_balanced;
-	}
 
 	BUG_ON(busiest == this_rq);
 
@@ -3377,12 +3807,21 @@ redo:
 		 * correctly treated as an imbalance.
 		 */
 		all_pinned = 1;
+
+#ifndef CONFIG_EJ_SS_O1_LOAD_BALANCE
 		local_irq_save(flags);
 		double_rq_lock(this_rq, busiest);
+#else
+		(void)flags;
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
+
 		ld_moved = move_tasks(this_rq, this_cpu, busiest,
 				      imbalance, sd, idle, &all_pinned);
+
+#ifndef CONFIG_EJ_SS_O1_LOAD_BALANCE
 		double_rq_unlock(this_rq, busiest);
 		local_irq_restore(flags);
+#endif /* !CONFIG_EJ_SS_O1_LOAD_BALANCE */
 
 		/*
 		 * some other cpu did the load balance for us.
@@ -3418,7 +3857,7 @@ redo:
 			 * moved to this_cpu
 			 */
 			if (!cpumask_test_cpu(this_cpu,
-					      &busiest->curr->cpus_allowed)) {
+					tsk_cpus_allowed(busiest->curr))) {
 				raw_spin_unlock_irqrestore(&busiest->lock,
 							    flags);
 				all_pinned = 1;
@@ -3437,10 +3876,12 @@ redo:
 			}
 			raw_spin_unlock_irqrestore(&busiest->lock, flags);
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 			if (active_balance)
 				stop_one_cpu_nowait(cpu_of(busiest),
 					active_load_balance_cpu_stop, busiest,
 					&busiest->active_balance_work);
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 			/*
 			 * We've kicked active balancing, reset the failure
@@ -3483,6 +3924,7 @@ out:
 	return ld_moved;
 }
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 /*
  * idle_balance is called by schedule() if this_cpu is about to become
  * idle. Attempts to pull tasks from other CPUs.
@@ -3539,6 +3981,17 @@ static void idle_balance(int this_cpu, struct rq *this_rq)
 	}
 }
 
+#else /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+static void idle_balance(int this_cpu, struct rq *this_rq)
+{
+	unsigned long next_balance = jiffies;
+	this_rq->next_balance = next_balance;
+}
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 /*
  * active_load_balance_cpu_stop is run by cpu stopper. It pushes
  * running tasks off the busiest CPU onto idle CPUs. It requires at
@@ -3598,6 +4051,7 @@ out_unlock:
 	raw_spin_unlock_irq(&busiest_rq->lock);
 	return 0;
 }
+#endif /* !	CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 #ifdef CONFIG_NO_HZ
 
@@ -3605,7 +4059,11 @@ static DEFINE_PER_CPU(struct call_single_data, remote_sched_softirq_cb);
 
 static void trigger_sched_softirq(void *data)
 {
+#ifndef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
 	raise_softirq_irqoff(SCHED_SOFTIRQ);
+#else
+	raise_softirq_irqoff(TIMER_SOFTIRQ);
+#endif
 }
 
 static inline void init_sched_softirq_csd(struct call_single_data *csd)
@@ -4077,12 +4535,17 @@ static inline int on_null_domain(int cpu)
  */
 static inline void trigger_load_balance(struct rq *rq, int cpu)
 {
+#ifndef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
 	/* Don't need to rebalance while attached to NULL domain */
 	if (time_after_eq(jiffies, rq->next_balance) &&
 	    likely(!on_null_domain(cpu)))
 		raise_softirq(SCHED_SOFTIRQ);
 #ifdef CONFIG_NO_HZ
-	else if (nohz_kick_needed(rq, cpu) && likely(!on_null_domain(cpu)))
+	else
+#endif
+#endif
+#ifdef CONFIG_NO_HZ
+	if (nohz_kick_needed(rq, cpu) && likely(!on_null_domain(cpu)))
 		nohz_balancer_kick(cpu);
 #endif
 }
@@ -4269,6 +4732,9 @@ static void task_move_group_fair(struct task_struct *p, int on_rq)
 
 static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task)
 {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	return 0;
+#else
 	struct sched_entity *se = &task->se;
 	unsigned int rr_interval = 0;
 
@@ -4280,6 +4746,7 @@ static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task
 		rr_interval = NS_TO_JIFFIES(sched_slice(&rq->cfs, se));
 
 	return rr_interval;
+#endif
 }
 
 /*

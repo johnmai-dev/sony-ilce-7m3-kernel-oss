@@ -124,12 +124,20 @@ void release_fiq(struct fiq_handler *f)
 
 void enable_fiq(int fiq)
 {
+#ifdef FIQ_START
 	enable_irq(fiq + FIQ_START);
+#else
+	return;
+#endif
 }
 
 void disable_fiq(int fiq)
 {
+#ifdef FIQ_START
 	disable_irq(fiq + FIQ_START);
+#else
+	return;
+#endif
 }
 
 EXPORT_SYMBOL(set_fiq_handler);

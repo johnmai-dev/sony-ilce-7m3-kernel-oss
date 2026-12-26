@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * arch/arm/include/asm/hardware/cache-l2x0.h
  *
@@ -23,6 +24,7 @@
 #define L2X0_CACHE_ID			0x000
 #define L2X0_CACHE_TYPE			0x004
 #define L2X0_CTRL			0x100
+# define L2X0_ENABLE                    0x01
 #define L2X0_AUX_CTRL			0x104
 #define L2X0_TAG_LATENCY_CTRL		0x108
 #define L2X0_DATA_LATENCY_CTRL		0x10C
@@ -38,6 +40,7 @@
 #define L2X0_CACHE_SYNC			0x730
 #define L2X0_DUMMY_REG			0x740
 #define L2X0_INV_LINE_PA		0x770
+#define L2X0_INV_LINE_IDX		0x778
 #define L2X0_INV_WAY			0x77C
 #define L2X0_CLEAN_LINE_PA		0x7B0
 #define L2X0_CLEAN_LINE_IDX		0x7B8
@@ -47,6 +50,8 @@
 #define L2X0_CLEAN_INV_WAY		0x7FC
 #define L2X0_LOCKDOWN_WAY_D		0x900
 #define L2X0_LOCKDOWN_WAY_I		0x904
+#define L2X0_FILTER_START		0xc00
+#define L2X0_FILTER_END			0xc04
 #define L2X0_TEST_OPERATION		0xF00
 #define L2X0_LINE_DATA			0xF10
 #define L2X0_LINE_TAG			0xF30
@@ -62,18 +67,47 @@
 #define L2X0_CACHE_ID_PART_L310		(3 << 6)
 
 #define L2X0_AUX_CTRL_MASK			0xc0000fff
+#define L2X0_AUX_CTRL_FULLZERO_SHIFT		0
+#define L2X0_AUX_CTRL_HIPRI_SHIFT		10
+#define L2X0_AUX_CTRL_STB_LIM_SHIFT		11
+#define L2X0_AUX_CTRL_EXCL_SHIFT		12
+#define L2X0_AUX_CTRL_SHINV_SHIFT		13
 #define L2X0_AUX_CTRL_ASSOCIATIVITY_SHIFT	16
 #define L2X0_AUX_CTRL_WAY_SIZE_SHIFT		17
 #define L2X0_AUX_CTRL_WAY_SIZE_MASK		(0x7 << 17)
+#define L2X0_AUX_CTRL_EVBUS_SHIFT		20
+#define L2X0_AUX_CTRL_PARITY_SHIFT		21
 #define L2X0_AUX_CTRL_SHARE_OVERRIDE_SHIFT	22
+#define L2X0_AUX_CTRL_FCWA_SHIFT		23
+#define L2X0_AUX_CTRL_FCWA_MASK			0x7
 #define L2X0_AUX_CTRL_NS_LOCKDOWN_SHIFT		26
 #define L2X0_AUX_CTRL_NS_INT_CTRL_SHIFT		27
 #define L2X0_AUX_CTRL_DATA_PREFETCH_SHIFT	28
 #define L2X0_AUX_CTRL_INSTR_PREFETCH_SHIFT	29
 #define L2X0_AUX_CTRL_EARLY_BRESP_SHIFT		30
 
+
+/* CACHE TYPE */
+#define L2X0_CTYPE_LOCKDOWN_MASTER	(1<<26)
+#define L2X0_CTYPE_LOCKDOWN_LINE	(1<<25)
+
+/* Address filter */
+#define L2X0_FILTER_ENABLE		0x1
+#define L2X0_FILTER_MASK		0xfff00000
+
+/* DEBUG_CTRL */
+#define L2X0_DEBUG_DWB		(1<<1)
+#define L2X0_DEBUG_DCL		(1<<0)
+
 #ifndef __ASSEMBLY__
 extern void __init l2x0_init(void __iomem *base, __u32 aux_val, __u32 aux_mask);
+
+
+extern void l2x0_info(void);
+#if defined(CONFIG_MACH_EMEV) || defined(CONFIG_SNSC_SSBOOT) && !defined(CONFIG_WARM_BOOT_IMAGE)
+extern void l2x0_suspend(void);
+extern void l2x0_resume(void);
+#endif
 #endif
 
 #endif

@@ -176,4 +176,14 @@ ENTRY(printch)
 		b	1b
 ENDPROC(printch)
 
+ENTRY(_printch)
+		@ r7 = ch
+		@ r3, r6: corrupted
+		addruart r3, r3
+		waituart r6, r3
+		senduart r7, r3
+		busyuart r6, r3
+		mov     pc, lr
+ENDPROC(_printch)
+
 hexbuf:		.space 16

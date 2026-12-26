@@ -1,3 +1,4 @@
+/* 2011-01-17: File changed by Sony Corporation */
 /*
  *  fs/partitions/check.c
  *
@@ -21,9 +22,11 @@
 #include <linux/ctype.h>
 #include <linux/genhd.h>
 #include <linux/blktrace_api.h>
+#include <linux/vmalloc.h>
 
 #include "check.h"
 
+#include "sdm.h"
 #include "acorn.h"
 #include "amiga.h"
 #include "atari.h"
@@ -50,6 +53,9 @@ static int (*check_part[])(struct parsed_partitions *) = {
 	 * Probe partition formats with tables at disk address 0
 	 * that also have an ADFS boot block at 0xdc0.
 	 */
+#ifdef CONFIG_EJ_SDM
+	sdm_partition,
+#endif
 #ifdef CONFIG_ACORN_PARTITION_ICS
 	adfspart_check_ICS,
 #endif
@@ -161,12 +167,13 @@ check_partition(struct gendisk *hd, struct block_device *bdev)
 	struct parsed_partitions *state;
 	int i, res, err;
 
-	state = kzalloc(sizeof(struct parsed_partitions), GFP_KERNEL);
+	state = vmalloc(sizeof(struct parsed_partitions));
 	if (!state)
 		return NULL;
+	memset(state, 0, sizeof(struct parsed_partitions));
 	state->pp_buf = (char *)__get_free_page(GFP_KERNEL);
 	if (!state->pp_buf) {
-		kfree(state);
+		vfree(state);
 		return NULL;
 	}
 	state->pp_buf[0] = '\0';
@@ -210,7 +217,7 @@ check_partition(struct gendisk *hd, struct block_device *bdev)
 	printk(KERN_INFO "%s", state->pp_buf);
 
 	free_page((unsigned long)state->pp_buf);
-	kfree(state);
+	vfree(state);
 	return ERR_PTR(res);
 }
 
@@ -564,9 +571,12 @@ int rescan_partitions(struct gendisk *disk, struct block_device *bdev)
 	struct parsed_partitions *state = NULL;
 	struct hd_struct *part;
 	int p, highest, res;
+#ifdef CONFIG_SNSC_FS_CLEAR_MAPPING_ERRORS
+	struct block_device *pdev;
+#endif
 rescan:
 	if (state && !IS_ERR(state)) {
-		kfree(state);
+		vfree(state);
 		state = NULL;
 	}
 
@@ -578,6 +588,10 @@ rescan:
 		disk->fops->revalidate_disk(disk);
 	check_disk_size_change(disk, bdev);
 	bdev->bd_invalidated = 0;
+#ifdef CONFIG_SNSC_FS_CLEAR_MAPPING_ERRORS
+	clear_bit(AS_EIO, &bdev->bd_inode->i_mapping->flags);
+	clear_bit(AS_ENOSPC, &bdev->bd_inode->i_mapping->flags);
+#endif
 	if (!get_capacity(disk) || !(state = check_partition(disk, bdev)))
 		return 0;
 	if (IS_ERR(state)) {
@@ -668,12 +682,20 @@ rescan:
 			       disk->disk_name, p, -PTR_ERR(part));
 			continue;
 		}
+#ifdef CONFIG_SNSC_FS_CLEAR_MAPPING_ERRORS
+		pdev = bdget_disk(disk, p);
+		if (pdev) {
+			clear_bit(AS_EIO, &pdev->bd_inode->i_mapping->flags);
+			clear_bit(AS_ENOSPC, &pdev->bd_inode->i_mapping->flags);
+			bdput(pdev);
+		}
+#endif
 #ifdef CONFIG_BLK_DEV_MD
 		if (state->parts[p].flags & ADDPART_FLAG_RAID)
 			md_autodetect_dev(part_to_dev(part)->devt);
 #endif
 	}
-	kfree(state);
+	vfree(state);
 	return 0;
 }
 

@@ -1,3 +1,4 @@
+/* 2010-01-27: File changed by Sony Corporation */
 #ifndef __LINUX_MEMORY_HOTPLUG_H
 #define __LINUX_MEMORY_HOTPLUG_H
 
@@ -231,5 +232,12 @@ extern int sparse_add_one_section(struct zone *zone, unsigned long start_pfn,
 extern void sparse_remove_one_section(struct zone *zone, struct mem_section *ms);
 extern struct page *sparse_decode_mem_map(unsigned long coded_mem_map,
 					  unsigned long pnum);
+
+#ifdef CONFIG_SNSC_MEMPLUG_VERBOSE
+#define MEMPLUG_VERBOSE_PRINTK(f, a...) printk(f, ##a)
+#else
+#define MEMPLUG_VERBOSE_PRINTK(f, a...) do {} while (0)
+#endif
+#define MEMPLUG_ERR_PRINTK(f, a...) printk(f, ##a)
 
 #endif /* __LINUX_MEMORY_HOTPLUG_H */

@@ -20,7 +20,21 @@
 #include <linux/mutex.h>
 #include "gcov.h"
 
-static struct gcov_info *gcov_info_head;
+/**
+ * struct gcov_info_head - head of profiling data per object file
+ * @version: gcov version magic indicating the gcc version used for compilation
+ * @next: list head for a singly-linked list
+ *
+ * These are the first fields of the gcov_info data structure that are
+ * assumed to be relatively stable. Further fields are defined in the
+ * gcc-version specific files gcc_x_y.c.
+ */
+struct gcov_info_head {
+	unsigned int			version;
+	struct gcov_info_head		*next;
+};
+
+static struct gcov_info_head *gcov_info_head;
 static int gcov_events_enabled;
 static DEFINE_MUTEX(gcov_lock);
 
@@ -28,7 +42,7 @@ static DEFINE_MUTEX(gcov_lock);
  * __gcov_init is called by gcc-generated constructor code for each object
  * file compiled with -fprofile-arcs.
  */
-void __gcov_init(struct gcov_info *info)
+void __gcov_init(struct gcov_info_head *info)
 {
 	static unsigned int gcov_version;
 
@@ -48,7 +62,7 @@ void __gcov_init(struct gcov_info *info)
 	info->next = gcov_info_head;
 	gcov_info_head = info;
 	if (gcov_events_enabled)
-		gcov_event(GCOV_ADD, info);
+		gcov_event(GCOV_ADD, (struct gcov_info *) info);
 	mutex_unlock(&gcov_lock);
 }
 EXPORT_SYMBOL(__gcov_init);
@@ -63,19 +77,19 @@ void __gcov_flush(void)
 }
 EXPORT_SYMBOL(__gcov_flush);
 
-void __gcov_merge_add(gcov_type *counters, unsigned int n_counters)
+void __gcov_merge_add(void *counters, unsigned int n_counters)
 {
 	/* Unused. */
 }
 EXPORT_SYMBOL(__gcov_merge_add);
 
-void __gcov_merge_single(gcov_type *counters, unsigned int n_counters)
+void __gcov_merge_single(void *counters, unsigned int n_counters)
 {
 	/* Unused. */
 }
 EXPORT_SYMBOL(__gcov_merge_single);
 
-void __gcov_merge_delta(gcov_type *counters, unsigned int n_counters)
+void __gcov_merge_delta(void *counters, unsigned int n_counters)
 {
 	/* Unused. */
 }
@@ -91,13 +105,13 @@ EXPORT_SYMBOL(__gcov_merge_delta);
  */
 void gcov_enable_events(void)
 {
-	struct gcov_info *info;
+	struct gcov_info_head *info;
 
 	mutex_lock(&gcov_lock);
 	gcov_events_enabled = 1;
 	/* Perform event callback for previously registered entries. */
 	for (info = gcov_info_head; info; info = info->next)
-		gcov_event(GCOV_ADD, info);
+		gcov_event(GCOV_ADD, (struct gcov_info *) info);
 	mutex_unlock(&gcov_lock);
 }
 
@@ -112,8 +126,8 @@ static int gcov_module_notifier(struct notifier_block *nb, unsigned long event,
 				void *data)
 {
 	struct module *mod = data;
-	struct gcov_info *info;
-	struct gcov_info *prev;
+	struct gcov_info_head *info;
+	struct gcov_info_head *prev;
 
 	if (event != MODULE_STATE_GOING)
 		return NOTIFY_OK;
@@ -127,7 +141,8 @@ static int gcov_module_notifier(struct notifier_block *nb, unsigned long event,
 			else
 				gcov_info_head = info->next;
 			if (gcov_events_enabled)
-				gcov_event(GCOV_REMOVE, info);
+				gcov_event(GCOV_REMOVE,
+					   (struct gcov_info *) info);
 		} else
 			prev = info;
 	}

@@ -1,3 +1,4 @@
+/* 2012-03-27: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/fault-armv.c
  *
@@ -166,6 +167,7 @@ make_coherent(struct address_space *mapping, struct vm_area_struct *vma,
 		do_adjust_pte(vma, addr, pfn, ptep);
 }
 
+
 /*
  * Take care of architecture specific things when placing a new PTE into
  * a page table, or changing an existing PTE.  Basically, there are two
@@ -200,6 +202,7 @@ void update_mmu_cache(struct vm_area_struct *vma, unsigned long addr,
 	mapping = page_mapping(page);
 	if (!test_and_set_bit(PG_dcache_clean, &page->flags))
 		__flush_dcache_page(mapping, page);
+
 	if (mapping) {
 		if (cache_is_vivt())
 			make_coherent(mapping, vma, addr, ptep, pfn);
@@ -208,6 +211,11 @@ void update_mmu_cache(struct vm_area_struct *vma, unsigned long addr,
 	}
 }
 #endif	/* __LINUX_ARM_ARCH__ < 6 */
+
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+/* I-cache has invalidated on this CPU */
+cpumask_t icache_invalidated;
+#endif
 
 /*
  * Check whether the write buffer has physical address aliasing
@@ -269,3 +277,20 @@ void __init check_writebuffer_bugs(void)
 		printk("ok\n");
 	}
 }
+
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+int mm_ret_to_user(void)
+{
+	preempt_disable();
+
+	if (cpu_test_and_set(smp_processor_id(), icache_invalidated)) {
+		preempt_enable();
+		return 0;
+	}
+
+	__flush_icache_all();
+
+	preempt_enable();
+	return 1;
+}
+#endif

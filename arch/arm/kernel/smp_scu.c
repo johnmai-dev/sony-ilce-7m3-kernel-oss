@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/smp_scu.c
  *
@@ -15,16 +16,21 @@
 #include <asm/cacheflush.h>
 #include <asm/cputype.h>
 
+#ifdef CONFIG_ARCH_EJ
+#include <asm/hardware/arm_scu.h>
+#else
 #define SCU_CTRL		0x00
 #define SCU_CONFIG		0x04
 #define SCU_CPU_STATUS		0x08
 #define SCU_INVALIDATE		0x0c
 #define SCU_FPGA_REVISION	0x10
+#endif
 
+#ifdef CONFIG_SMP
 /*
  * Get the number of CPU cores from the SCU configuration
  */
-unsigned int __init scu_get_core_count(void __iomem *scu_base)
+unsigned int __init scu_get_core_count(const void __iomem *scu_base)
 {
 	unsigned int ncores = __raw_readl(scu_base + SCU_CONFIG);
 	return (ncores & 0x03) + 1;
@@ -33,7 +39,7 @@ unsigned int __init scu_get_core_count(void __iomem *scu_base)
 /*
  * Enable the SCU
  */
-void __init scu_enable(void __iomem *scu_base)
+void scu_enable(const void __iomem *scu_base)
 {
 	u32 scu_ctrl;
 
@@ -51,6 +57,10 @@ void __init scu_enable(void __iomem *scu_base)
 	if (scu_ctrl & 1)
 		return;
 
+#if defined(CONFIG_ARCH_EJ)
+	/* Invalidate all SCU tag RAMs (ARM DDI 0360F,3-35) */
+	writel(SCU_INV_ALL, scu_base + SCU_INVALIDATE);
+#endif
 	scu_ctrl |= 1;
 	__raw_writel(scu_ctrl, scu_base + SCU_CTRL);
 
@@ -60,6 +70,7 @@ void __init scu_enable(void __iomem *scu_base)
 	 */
 	flush_cache_all();
 }
+#endif
 
 /*
  * Set the executing CPUs power mode as defined.  This will be in

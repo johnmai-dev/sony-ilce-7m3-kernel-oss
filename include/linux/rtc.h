@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Generic RTC interface.
  * This version contains the part of the user interface to the Real Time Clock

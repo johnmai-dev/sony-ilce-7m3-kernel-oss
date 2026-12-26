@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/prom.h
  *
@@ -15,11 +16,6 @@
 
 #include <asm/setup.h>
 #include <asm/irq.h>
-
-static inline void irq_dispose_mapping(unsigned int virq)
-{
-	return;
-}
 
 extern struct machine_desc *setup_machine_fdt(unsigned int dt_phys);
 extern void arm_dt_memblock_reserve(void);

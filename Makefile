@@ -10,6 +10,12 @@ NAME = Sneaky Weasel
 # Comments in this file are targeted only to the developer, do not
 # expect to learn how to build the kernel reading this file.
 
+EXTRAVERSION := $(EXTRAVERSION)_$(shell if [ -f .target_name ]; then \
+				echo "nl-`cat .target_name`"; \
+		       else \
+				echo "nl"; \
+		       fi)
+
 # Do not:
 # o  use make's built-in rules and variables
 #    (this increases performance and avoids hard-to-debug behaviour);
@@ -192,7 +198,20 @@ SUBARCH := $(shell uname -m | sed -e s/i.86/i386/ -e s/sun4u/sparc64/ \
 # Default value for CROSS_COMPILE is not to prefix executables
 # Note: Some architectures assign CROSS_COMPILE in their arch/*/Makefile
 export KBUILD_BUILDHOST := $(SUBARCH)
-ARCH		?= $(SUBARCH)
+
+ARCH ?= arm
+CROSS_COMPILE ?= arm-sony-linux-gnueabi-dev-
+
+ARCH ?= $(shell if [ -f .arch_name ]; then \
+			cat .arch_name; \
+		else \
+			uname -m | sed -e s/i.86/i386/ -e s/sun4u/sparc64/ \
+				  -e s/arm.*/arm/ -e s/sa110/arm/ \
+				  -e s/s390x/s390/ -e s/parisc64/parisc/; \
+		fi)
+CROSS_COMPILE ?= $(shell if [ -f .cross_compile ]; then \
+			          cat .cross_compile; \
+			 fi)
 CROSS_COMPILE	?= $(CONFIG_CROSS_COMPILE:"%"=%)
 
 # Architecture as present in compile.h
@@ -330,7 +349,7 @@ include $(srctree)/scripts/Kbuild.include
 
 AS		= $(CROSS_COMPILE)as
 LD		= $(CROSS_COMPILE)ld
-CC		= $(CROSS_COMPILE)gcc
+CC		= $(DISTCC) $(CROSS_COMPILE)gcc
 CPP		= $(CC) -E
 AR		= $(CROSS_COMPILE)ar
 NM		= $(CROSS_COMPILE)nm
@@ -355,12 +374,21 @@ AFLAGS_KERNEL	=
 CFLAGS_GCOV	= -fprofile-arcs -ftest-coverage
 
 
+# Use USERINCLUDE when you must reference the UAPI directories only.
+USERINCLUDE    := \
+		-I$(srctree)/arch/$(hdr-arch)/include/uapi \
+		-Iarch/$(hdr-arch)/include/generated/uapi \
+		-I$(srctree)/include/uapi \
+		-Iinclude/generated/uapi \
+                -include $(srctree)/include/linux/kconfig.h
+
 # Use LINUXINCLUDE when you must reference the include/ directory.
 # Needed to be compatible with the O= option
 LINUXINCLUDE    := -I$(srctree)/arch/$(hdr-arch)/include \
                    -Iarch/$(hdr-arch)/include/generated -Iinclude \
                    $(if $(KBUILD_SRC), -I$(srctree)/include) \
-                   -include include/generated/autoconf.h
+                   -include include/generated/autoconf.h \
+		   $(USERINCLUDE)
 
 KBUILD_CPPFLAGS := -D__KERNEL__
 
@@ -400,7 +428,7 @@ export MODVERDIR := $(if $(KBUILD_EXTMOD),$(firstword $(KBUILD_EXTMOD))/).tmp_ve
 
 # Files to ignore in find ... statements
 
-RCS_FIND_IGNORE := \( -name SCCS -o -name BitKeeper -o -name .svn -o -name CVS -o -name .pc -o -name .hg -o -name .git \) -prune -o
+RCS_FIND_IGNORE := \( -name SCCS -o -name BitKeeper -o -name .svn -o -name CVS -o -name .pc -o -name .hg -o -name .git -o -name Binary \) -prune -o
 export RCS_TAR_IGNORE := --exclude SCCS --exclude BitKeeper --exclude .svn --exclude CVS --exclude .pc --exclude .hg --exclude .git
 
 # ===========================================================================
@@ -620,6 +648,12 @@ endif
 NOSTDINC_FLAGS += -nostdinc -isystem $(shell $(CC) -print-file-name=include)
 CHECKFLAGS     += $(NOSTDINC_FLAGS)
 
+# Enable unit-at-a-time mode when possible. It shrinks the
+# kernel considerably.
+ifdef CONFIG_CC_FUNIT_AT_A_TIME
+KBUILD_CFLAGS += $(call cc-option,-funit-at-a-time,)
+endif
+
 # warn about C99 declaration after statement
 KBUILD_CFLAGS += $(call cc-option,-Wdeclaration-after-statement,)
 
@@ -708,7 +742,11 @@ export mod_strip_cmd
 
 
 ifeq ($(KBUILD_EXTMOD),)
-core-y		+= kernel/ mm/ fs/ ipc/ security/ crypto/ block/
+core-y		+= kernel/ mm/ fs/ ipc/ security/ crypto/ block/ tools/ltt/
+
+ifeq ($(CONFIG_KMC_PATCH),y)
+core-y		+= KMC/
+endif
 
 vmlinux-dirs	:= $(patsubst %/,%,$(filter %/, $(init-y) $(init-m) \
 		     $(core-y) $(core-m) $(drivers-y) $(drivers-m) \
@@ -804,7 +842,28 @@ define rule_vmlinux__
 		/bin/false;                                                  \
 	fi;
 	$(verify_kallsyms)
+
+	$(Q)$(if $($(quiet)cmd_arm1136_cid_scan),                            \
+	  echo '  $($(quiet)cmd_arm1136_cid_scan)' &&)                       \
+	  $(cmd_arm1136_cid_scan)
 endef
+
+
+# For distributing kbuild headers not to symlink usr/include
+# ---------------------------------------------------------------------------
+kbuild_header_dist	:= kbuild_headers.tar.gz
+kbuild_headers:
+	@$(srctree)/scripts/make_kernel_headers.sh $(kbuild_header_dist)
+
+kbuild_headers_install:
+	@if [ -e $(kbuild_header_dist) ]; then                           \
+		$(srctree)/scripts/install_kbuild_headers.sh $(kbuild_header_dist); \
+	else                                                             \
+		echo;                                                    \
+		echo "  $(kbuild_header_dist) is missing.";              \
+		echo "  To create, run \"make kbuild_headers\".";        \
+		echo;                                                    \
+	fi
 
 
 ifdef CONFIG_KALLSYMS
@@ -944,11 +1003,20 @@ PHONY += $(vmlinux-dirs)
 $(vmlinux-dirs): prepare scripts
 	$(Q)$(MAKE) $(build)=$@
 
+ifdef CONFIG_SNSC_NLVER_REPOSITORYVERSION_AUTO
+       _repover-auto = $(shell $(CONFIG_SHELL) \
+			$(srctree)/scripts/setrepositoryversion $(srctree))
+       nlver_repover = $(KERNELVERSION)$(LOCALVERSION)$(_repover-auto)
+endif
+
 # Store (new) KERNELRELASE string in include/config/kernel.release
 include/config/kernel.release: include/config/auto.conf FORCE
 	$(Q)rm -f $@
 	$(Q)echo "$(KERNELVERSION)$$($(CONFIG_SHELL) $(srctree)/scripts/setlocalversion $(srctree))" > $@
 
+include/config/kernel.repository_version: include/config/auto.conf FORCE
+	$(Q)rm -f $@
+	$(Q)echo $(nlver_repover) > $@
 
 # Things we need to do before we recursively start building the kernel
 # or the modules are listed in "prepare".
@@ -976,6 +1044,7 @@ endif
 prepare2: prepare3 outputmakefile asm-generic
 
 prepare1: prepare2 include/linux/version.h include/generated/utsrelease.h \
+		include/linux/snsc_nlver_repover.h \
                    include/config/auto.conf
 	$(cmd_crmodverdir)
 
@@ -983,7 +1052,7 @@ archprepare: prepare1 scripts_basic
 
 prepare0: archprepare FORCE
 	$(Q)$(MAKE) $(build)=.
-	$(Q)$(MAKE) $(build)=. missing-syscalls
+#	$(Q)$(MAKE) $(build)=. missing-syscalls
 
 # All the preparing..
 prepare: prepare0
@@ -1009,11 +1078,18 @@ define filechk_version.h
 	echo '#define KERNEL_VERSION(a,b,c) (((a) << 16) + ((b) << 8) + (c))';)
 endef
 
+define filechk_snsc_nlver_repover.h
+       (echo \#define NSCLINUX_REPOSITORY_VERSION \"$(nlver_repover)\";)
+endef
+
 include/linux/version.h: $(srctree)/Makefile FORCE
 	$(call filechk,version.h)
 
 include/generated/utsrelease.h: include/config/kernel.release FORCE
 	$(call filechk,utsrelease.h)
+
+include/linux/snsc_nlver_repover.h: include/config/kernel.repository_version FORCE
+	$(call filechk,snsc_nlver_repover.h)
 
 PHONY += headerdep
 headerdep:
@@ -1041,6 +1117,7 @@ firmware_install: FORCE
 
 #Default location for installed headers
 export INSTALL_HDR_PATH = $(objtree)/usr
+INSTALL_USER_HDR_PATH=$(shell $(srctree)/scripts/install_headers_util.sh $(objtree))
 
 hdr-inst := -rR -f $(srctree)/scripts/Makefile.headersinst obj
 
@@ -1061,6 +1138,28 @@ headers_install: __headers
 	$(error Headers not exportable for the $(SRCARCH) architecture))
 	$(Q)$(MAKE) $(hdr-inst)=include
 	$(Q)$(MAKE) $(hdr-inst)=arch/$(hdr-arch)/include/asm $(hdr-dst)
+	@if [ ! -d "${INSTALL_USER_HDR_PATH}" ]; then \
+		echo "ERROR: ${INSTALL_USER_HDR_PATH} does not exist. Please mkdir ${INSTALL_USER_HDR_PATH} or install userland."; \
+	fi;
+	@for dialectdir in $(shell find $(INSTALL_USER_HDR_PATH) -follow -maxdepth 1 -mindepth 1 -type d); \
+	do \
+		for dir in $$dialectdir/tool $$dialectdir/tool/devel; \
+		do \
+			dialect_exist=1; \
+			if [ -L "$$dir/usr/include/asm" ]; then \
+				echo "ERROR: 'make headers_install' does not support overwriting of $$dir/usr/include installed by old style 'make kernel_headers_install'. Please re-install userland to $$dir "; \
+			else \
+				$(srctree)/scripts/copy_headers.sh \
+				${INSTALL_HDR_PATH}/include $$dir/usr/include;\
+				find $$dir/usr/include -type d -print | \
+					xargs chmod 755; \
+				echo "Userland headers are installed to $$dir"; \
+			fi; \
+		done; \
+	done; \
+	if [ "$$dialect_exist" != 1 ]; then \
+		echo "ERROR: ${INSTALL_USER_HDR_PATH}/DIALECT does not exist. Please mkdir ${INSTALL_USER_HDR_PATH}/DIALECT."; \
+	fi;
 
 PHONY += headers_check_all
 headers_check_all: headers_install_all
@@ -1099,7 +1198,6 @@ modules.builtin: $(vmlinux-dirs:%=%/modules.builtin)
 %/modules.builtin: include/config/auto.conf
 	$(Q)$(MAKE) $(modbuiltin)=$*
 
-
 # Target to prepare building external modules
 PHONY += modules_prepare
 modules_prepare: prepare scripts
@@ -1130,6 +1228,7 @@ _modinst_post: _modinst_
 	$(Q)$(MAKE) -f $(srctree)/scripts/Makefile.fwinst obj=firmware __fw_modinst
 	$(call cmd,depmod)
 
+
 else # CONFIG_MODULES
 
 # Modules not configured
@@ -1155,14 +1254,19 @@ endif # CONFIG_MODULES
 # Directories & files removed with 'make clean'
 CLEAN_DIRS  += $(MODVERDIR)
 CLEAN_FILES +=	vmlinux System.map \
-                .tmp_kallsyms* .tmp_version .tmp_vmlinux* .tmp_System.map
+                .tmp_kallsyms* .tmp_version .tmp_vmlinux* .tmp_System.map \
+		$(kbuild_header_dist)
 
 # Directories & files removed with 'make mrproper'
 MRPROPER_DIRS  += include/config usr/include include/generated          \
                   arch/*/include/generated
 MRPROPER_FILES += .config .config.old .version .old_version             \
                   include/linux/version.h                               \
-		  Module.symvers tags TAGS cscope* GPATH GTAGS GRTAGS GSYMS
+		  Module.symvers tags TAGS cscope* GPATH GTAGS GRTAGS GSYMS \
+		  .target_name .arch_name .cross_compile		\
+		  .fixup_kernel_headers .config_copy .config_recipe	\
+		  include/linux/snsc_nlver_repover.h
+
 
 # clean - Delete most, but leave enough to build external modules
 #
@@ -1404,6 +1508,7 @@ clean: $(clean-dirs)
 	$(call cmd,rmdirs)
 	$(call cmd,rmfiles)
 	@find $(if $(KBUILD_EXTMOD), $(KBUILD_EXTMOD), .) $(RCS_FIND_IGNORE) \
+		-follow \
 		\( -name '*.[oas]' -o -name '*.ko' -o -name '.*.cmd' \
 		-o -name '.*.d' -o -name '.*.tmp' -o -name '*.mod.c' \
 		-o -name '*.symtypes' -o -name 'modules.order' \
@@ -1526,8 +1631,11 @@ quiet_cmd_rmfiles = $(if $(wildcard $(rm-files)),CLEAN   $(wildcard $(rm-files))
 
 # Run depmod only if we have System.map and depmod is executable
 quiet_cmd_depmod = DEPMOD  $(KERNELRELEASE)
-      cmd_depmod = $(CONFIG_SHELL) $(srctree)/scripts/depmod.sh $(DEPMOD) \
-                   $(KERNELRELEASE)
+      cmd_depmod = \
+	if [ "$(CROSS_COMPILE)" = "" ]; then  \
+		$(CONFIG_SHELL) $(srctree)/scripts/depmod.sh $(DEPMOD) \
+		$(KERNELRELEASE); \
+	fi
 
 # Create temporary dir for module support files
 # clean it up only when building all modules

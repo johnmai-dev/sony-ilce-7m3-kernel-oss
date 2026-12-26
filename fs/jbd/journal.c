@@ -1,3 +1,4 @@
+/* 2007-06-22: File changed by Sony Corporation */
 /*
  * linux/fs/jbd/journal.c
  *
@@ -119,6 +120,10 @@ static int kjournald(void *arg)
 	journal_t *journal = arg;
 	transaction_t *transaction;
 
+#ifdef CONFIG_SNSC_SAFE_SUSPEND
+        /* We need forced remouting after user process frozen */
+        current->flags |= PF_NOFREEZE;
+#endif
 	/*
 	 * Set up an interval timer which can be used to trigger a commit wakeup
 	 * after the commit interval expires

@@ -1,3 +1,4 @@
+/* 2009-07-10: File changed by Sony Corporation */
 #include <linux/module.h>
 #include <linux/sched.h>
 #include <linux/ctype.h>
@@ -20,6 +21,8 @@
 #include <linux/nfs_fs.h>
 #include <linux/nfs_fs_sb.h>
 #include <linux/nfs_mount.h>
+
+#include <linux/snsc_boot_time.h>
 
 #include "do_mounts.h"
 
@@ -113,6 +116,18 @@ done:
 	return res;
 }
 #endif
+
+#ifdef CONFIG_SNSC_ROOTFS_NOATIME
+static int __init noatime(char *str)
+{
+	if (*str)
+		return 0;
+	root_mountflags |= MS_NOATIME;
+	return 1;
+}
+
+__setup("noatime", noatime);
+#endif /* CONFIG_SNSC_ROOTFS_NOATIME */
 
 /*
  *	Convert a name into device number.  We accept the following variants:
@@ -399,6 +414,18 @@ static int __init mount_nfs_root(void)
 }
 #endif
 
+#ifdef CONFIG_AXFS_FIRST_MOUNT_AXFS_AS_ROOTFS
+static int __init mount_axfs_root(void)
+{
+	create_dev("/dev/root", ROOT_DEV);
+	if (root_mount_data &&
+	    do_mount_root("/dev/root", "axfs", root_mountflags, root_mount_data) == 0)
+		return 1;
+	return 0;
+}
+#endif
+
+
 #if defined(CONFIG_BLK_DEV_RAM) || defined(CONFIG_BLK_DEV_FD)
 void __init change_floppy(char *fmt, ...)
 {
@@ -431,8 +458,15 @@ void __init change_floppy(char *fmt, ...)
 
 void __init mount_root(void)
 {
-#ifdef CONFIG_ROOT_NFS
+#ifdef CONFIG_AXFS_FIRST_MOUNT_AXFS_AS_ROOTFS
 	if (MAJOR(ROOT_DEV) == UNNAMED_MAJOR) {
+		if (mount_axfs_root())
+			return;
+		printk(KERN_ERR "VFS: Unable to mount axfs root.\n");
+	}
+#endif
+#ifdef CONFIG_ROOT_NFS
+	if (ROOT_DEV == Root_NFS) {
 		if (mount_nfs_root())
 			return;
 
@@ -459,6 +493,32 @@ void __init mount_root(void)
 }
 
 /*
+ * Set ROOT_DEV for root device specified by root= parameter.
+ */
+#ifdef CONFIG_SNSC_ROOTDEV_AFTER_INITRD
+int __init set_root_dev (void)
+{
+	if (saved_root_name[0]) {
+		root_device_name = saved_root_name;
+		if (!strncmp(root_device_name, "mtd", 3)) {
+			mount_block_root(root_device_name, root_mountflags);
+			return 1;
+		}
+		ROOT_DEV = name_to_dev_t(root_device_name);
+		if (strncmp(root_device_name, "/dev/", 5) == 0)
+			root_device_name += 5;
+		if (ROOT_DEV)
+			printk(KERN_DEBUG "root %s... found dev %x.\n",
+			       root_device_name, ROOT_DEV);
+		else
+			printk(KERN_DEBUG "root %s... device not found.\n",
+			       root_device_name);
+	}
+	return 0;
+}
+#endif /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
+
+/*
  * Prepare the namespace - decide what/where to mount, load ramdisks, etc.
  */
 void __init prepare_namespace(void)
@@ -482,6 +542,9 @@ void __init prepare_namespace(void)
 
 	md_run_setup();
 
+#ifdef CONFIG_SNSC_ROOTDEV_AFTER_INITRD
+	if(set_root_dev() == 1) goto out;
+#else /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
 	if (saved_root_name[0]) {
 		root_device_name = saved_root_name;
 		if (!strncmp(root_device_name, "mtd", 3) ||
@@ -493,7 +556,9 @@ void __init prepare_namespace(void)
 		if (strncmp(root_device_name, "/dev/", 5) == 0)
 			root_device_name += 5;
 	}
+#endif
 
+	BOOT_TIME_ADD1("Check initrd_load()");
 	if (initrd_load())
 		goto out;
 
@@ -511,10 +576,12 @@ void __init prepare_namespace(void)
 
 	if (is_floppy && rd_doload && rd_load_disk(0))
 		ROOT_DEV = Root_RAM0;
-
+	BOOT_TIME_ADD1("mount_root()");
 	mount_root();
 out:
 	devtmpfs_mount("dev");
+	BOOT_TIME_ADD1("sys_mount(\"/\")");
 	sys_mount(".", "/", NULL, MS_MOVE, NULL);
 	sys_chroot((const char __user __force *)".");
+	BOOT_TIME_ADD1("prepare_namespace() end");
 }

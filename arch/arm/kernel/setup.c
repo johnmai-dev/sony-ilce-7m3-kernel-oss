@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/setup.c
  *
@@ -23,12 +24,24 @@
 #include <linux/of_fdt.h>
 #include <linux/crash_dump.h>
 #include <linux/root_dev.h>
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+#include <linux/memory.h>
+#endif
 #include <linux/cpu.h>
 #include <linux/interrupt.h>
 #include <linux/smp.h>
 #include <linux/fs.h>
+#ifdef CONFIG_SNSC_NBLARGS
+#include <linux/snsc_nblargs.h>
+#endif /* CONFIG_SNSC_NBLARGS */
 #include <linux/proc_fs.h>
+#ifdef CONFIG_HAVE_ARCH_EARLY_PFN_TO_NID
+#include <linux/pfn.h>
+#endif
 #include <linux/memblock.h>
+#include <linux/snsc_boot_time.h>
+#include <linux/bug.h>
+#include <linux/compiler.h>
 
 #include <asm/unified.h>
 #include <asm/cpu.h>
@@ -42,6 +55,7 @@
 #include <asm/cacheflush.h>
 #include <asm/cachetype.h>
 #include <asm/tlbflush.h>
+#include <asm/system.h>
 
 #include <asm/prom.h>
 #include <asm/mach/arch.h>
@@ -97,6 +111,12 @@ EXPORT_SYMBOL(system_serial_high);
 unsigned int elf_hwcap __read_mostly;
 EXPORT_SYMBOL(elf_hwcap);
 
+#ifdef CONFIG_SNSC_NBLARGS
+u_int32_t arm_nblargs_len;
+u_int32_t arm_nblargs_addr;
+u_int32_t arm_nblargs_nbl_offset;
+EXPORT_SYMBOL(arm_nblargs_nbl_offset);
+#endif
 
 #ifdef MULTI_CPU
 struct processor processor __read_mostly;
@@ -113,10 +133,23 @@ struct cpu_cache_fns cpu_cache __read_mostly;
 #ifdef CONFIG_OUTER_CACHE
 struct outer_cache_fns outer_cache __read_mostly;
 EXPORT_SYMBOL(outer_cache);
+struct outer_cache_fns outer_cache_unlocked __read_mostly;
+EXPORT_SYMBOL(outer_cache_unlocked);
 #endif
+
+/*
+ * Cached cpu_architecture() result for use by assembler code.
+ * C code should use the cpu_architecture() function instead of accessing this
+ * variable directly.
+ */
+int __cpu_architecture __read_mostly = CPU_ARCH_UNKNOWN;
 
 struct stack {
 	u32 irq[3];
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+#define ABT_STACK_SIZE	(255 - 3 * 2)	/* XXX */
+	u32 abt_stack[ABT_STACK_SIZE];
+#endif
 	u32 abt[3];
 	u32 und[3];
 } ____cacheline_aligned;
@@ -210,7 +243,7 @@ static const char *proc_arch[] = {
 	"?(17)",
 };
 
-int cpu_architecture(void)
+static int __get_cpu_architecture(void)
 {
 	int cpu_arch;
 
@@ -241,6 +274,13 @@ int cpu_architecture(void)
 		cpu_arch = CPU_ARCH_UNKNOWN;
 
 	return cpu_arch;
+}
+
+int __pure cpu_architecture(void)
+{
+	BUG_ON(__cpu_architecture == CPU_ARCH_UNKNOWN);
+
+	return __cpu_architecture;
 }
 
 static int cpu_has_aliasing_icache(unsigned int arch)
@@ -280,18 +320,19 @@ static void __init cacheid_init(void)
 	if (arch >= CPU_ARCH_ARMv6) {
 		if ((cachetype & (7 << 29)) == 4 << 29) {
 			/* ARMv7 register format */
+			arch = CPU_ARCH_ARMv7;
 			cacheid = CACHEID_VIPT_NONALIASING;
 			if ((cachetype & (3 << 14)) == 1 << 14)
 				cacheid |= CACHEID_ASID_TAGGED;
-			else if (cpu_has_aliasing_icache(CPU_ARCH_ARMv7))
-				cacheid |= CACHEID_VIPT_I_ALIASING;
-		} else if (cachetype & (1 << 23)) {
-			cacheid = CACHEID_VIPT_ALIASING;
 		} else {
-			cacheid = CACHEID_VIPT_NONALIASING;
-			if (cpu_has_aliasing_icache(CPU_ARCH_ARMv6))
-				cacheid |= CACHEID_VIPT_I_ALIASING;
+			arch = CPU_ARCH_ARMv6;
+			if (cachetype & (1 << 23))
+				cacheid = CACHEID_VIPT_ALIASING;
+			else
+				cacheid = CACHEID_VIPT_NONALIASING;
 		}
+		if (cpu_has_aliasing_icache(arch))
+			cacheid |= CACHEID_VIPT_I_ALIASING;
 	} else {
 		cacheid = CACHEID_VIVT;
 	}
@@ -343,53 +384,19 @@ static void __init feat_v6_fixup(void)
 		elf_hwcap &= ~HWCAP_TLS;
 }
 
-static void __init setup_processor(void)
+#ifdef CONFIG_SNSC_KSWAPD_CMDLINE_DEF_PRIORITY
+/*
+ * Parse "def_priority" command line parameter
+ */
+static int __init
+early_def_priority(char *p)
 {
-	struct proc_info_list *list;
+	kswapd_def_priority = memparse(p, NULL);
 
-	/*
-	 * locate processor in the list of supported processor
-	 * types.  The linker builds this table for us from the
-	 * entries in arch/arm/mm/proc-*.S
-	 */
-	list = lookup_processor_type(read_cpuid_id());
-	if (!list) {
-		printk("CPU configuration botched (ID %08x), unable "
-		       "to continue.\n", read_cpuid_id());
-		while (1);
-	}
-
-	cpu_name = list->cpu_name;
-
-#ifdef MULTI_CPU
-	processor = *list->proc;
-#endif
-#ifdef MULTI_TLB
-	cpu_tlb = *list->tlb;
-#endif
-#ifdef MULTI_USER
-	cpu_user = *list->user;
-#endif
-#ifdef MULTI_CACHE
-	cpu_cache = *list->cache;
-#endif
-
-	printk("CPU: %s [%08x] revision %d (ARMv%s), cr=%08lx\n",
-	       cpu_name, read_cpuid_id(), read_cpuid_id() & 15,
-	       proc_arch[cpu_architecture()], cr_alignment);
-
-	sprintf(init_utsname()->machine, "%s%c", list->arch_name, ENDIANNESS);
-	sprintf(elf_platform, "%s%c", list->elf_name, ENDIANNESS);
-	elf_hwcap = list->elf_hwcap;
-#ifndef CONFIG_ARM_THUMB
-	elf_hwcap &= ~HWCAP_THUMB;
-#endif
-
-	feat_v6_fixup();
-
-	cacheid_init();
-	cpu_proc_init();
+	return 0;
 }
+early_param("def_priority", early_def_priority);
+#endif
 
 /*
  * cpu_init - initialise one CPU.
@@ -405,6 +412,8 @@ void cpu_init(void)
 		printk(KERN_CRIT "CPU%u: bad primary CPU number\n", cpu);
 		BUG();
 	}
+
+	cpu_proc_init();
 
 	/*
 	 * Define the placement constraint for the inline asm directive below.
@@ -442,6 +451,55 @@ void cpu_init(void)
 	    : "r14");
 }
 
+static void __init setup_processor(void)
+{
+	struct proc_info_list *list;
+
+	/*
+	 * locate processor in the list of supported processor
+	 * types.  The linker builds this table for us from the
+	 * entries in arch/arm/mm/proc-*.S
+	 */
+	list = lookup_processor_type(read_cpuid_id());
+	if (!list) {
+		printk("CPU configuration botched (ID %08x), unable "
+		       "to continue.\n", read_cpuid_id());
+		while (1);
+	}
+
+	cpu_name = list->cpu_name;
+	__cpu_architecture = __get_cpu_architecture();
+
+#ifdef MULTI_CPU
+	processor = *list->proc;
+#endif
+#ifdef MULTI_TLB
+	cpu_tlb = *list->tlb;
+#endif
+#ifdef MULTI_USER
+	cpu_user = *list->user;
+#endif
+#ifdef MULTI_CACHE
+	cpu_cache = *list->cache;
+#endif
+
+	printk("CPU: %s [%08x] revision %d (ARMv%s), cr=%08lx\n",
+	       cpu_name, read_cpuid_id(), read_cpuid_id() & 15,
+	       proc_arch[cpu_architecture()], cr_alignment);
+
+	sprintf(init_utsname()->machine, "%s%c", list->arch_name, ENDIANNESS);
+	sprintf(elf_platform, "%s%c", list->elf_name, ENDIANNESS);
+	elf_hwcap = list->elf_hwcap;
+#ifndef CONFIG_ARM_THUMB
+	elf_hwcap &= ~HWCAP_THUMB;
+#endif
+
+	feat_v6_fixup();
+
+	cacheid_init();
+	cpu_init();
+}
+
 void __init dump_machine_table(void)
 {
 	struct machine_desc *p;
@@ -456,7 +514,11 @@ void __init dump_machine_table(void)
 		/* can't use cpu_relax() here as it may require MMU setup */;
 }
 
+#ifdef CONFIG_SNSC_MEMPLUG
+int __init arm_add_memory(phys_addr_t start, unsigned long size, unsigned long nid)
+#else
 int __init arm_add_memory(phys_addr_t start, unsigned long size)
+#endif
 {
 	struct membank *bank = &meminfo.bank[meminfo.nr_banks];
 
@@ -473,17 +535,47 @@ int __init arm_add_memory(phys_addr_t start, unsigned long size)
 	size -= start & ~PAGE_MASK;
 	bank->start = PAGE_ALIGN(start);
 	bank->size  = size & PAGE_MASK;
+#ifdef CONFIG_SNSC_MEMPLUG
+ 	if (nid == -1)
+ 		bank->node  = PHYS_TO_NID(start);
+ 	else
+ 		bank->node = nid;
+#else
+	bank->node  = PHYS_TO_NID(start);
+#endif
 
+#ifdef CONFIG_EJ
+        printk("arm_add_memory: %d 0x%lx 0x%lx\n", meminfo.nr_banks, (unsigned long)bank->start, (unsigned long)bank->size);
+#endif
 	/*
 	 * Check whether this memory region has non-zero size or
 	 * invalid node number.
 	 */
-	if (bank->size == 0)
+	if (bank->size == 0 || bank->node >= MAX_NUMNODES)
 		return -EINVAL;
 
 	meminfo.nr_banks++;
 	return 0;
 }
+
+#ifdef CONFIG_HAVE_ARCH_EARLY_PFN_TO_NID
+int __init __early_pfn_to_nid(unsigned long pfn)
+{
+	struct membank *bank;
+	int n;
+
+	pfn = PFN_PHYS(pfn);
+	bank = meminfo.bank;
+	n = meminfo.nr_banks;
+	while (--n >= 0) {
+                if (bank->start <= pfn && pfn < bank->start + bank->size)
+                        return bank->node;
+		bank++;
+        }
+
+        return -1;
+}
+#endif /* CONFIG_HAVE_ARCH_EARLY_PFN_TO_NID */
 
 /*
  * Pick out the memory size.  We look for mem=size@start,
@@ -495,6 +587,9 @@ static int __init early_mem(char *p)
 	unsigned long size;
 	phys_addr_t start;
 	char *endp;
+#ifdef CONFIG_SNSC_MEMPLUG
+	unsigned long nid = -1;
+#endif
 
 	/*
 	 * If the user specifies memory size, we
@@ -509,10 +604,15 @@ static int __init early_mem(char *p)
 	start = PHYS_OFFSET;
 	size  = memparse(p, &endp);
 	if (*endp == '@')
-		start = memparse(endp + 1, NULL);
+		start = memparse(endp + 1, &endp);
 
+#ifdef CONFIG_SNSC_MEMPLUG
+	if (*endp =='@')
+		nid = simple_strtoul(endp + 1, &endp, 0);
+	arm_add_memory(start, size, nid);
+#else
 	arm_add_memory(start, size);
-
+#endif
 	return 0;
 }
 early_param("mem", early_mem);
@@ -601,7 +701,11 @@ __tagtable(ATAG_CORE, parse_tag_core);
 
 static int __init parse_tag_mem32(const struct tag *tag)
 {
+#ifdef CONFIG_SNSC_MEMPLUG
+	return arm_add_memory(tag->u.mem.start, tag->u.mem.size, -1);
+#else
 	return arm_add_memory(tag->u.mem.start, tag->u.mem.size);
+#endif
 }
 
 __tagtable(ATAG_MEM, parse_tag_mem32);
@@ -677,6 +781,21 @@ static int __init parse_tag_cmdline(const struct tag *tag)
 
 __tagtable(ATAG_CMDLINE, parse_tag_cmdline);
 
+#ifdef CONFIG_SNSC_NBLARGS
+
+static int __init parse_tag_snsc_nblargs(const struct tag *tag)
+{
+	arm_nblargs_len        = tag->u.snsc_nblargs.len;
+	arm_nblargs_addr       = tag->u.snsc_nblargs.addr;
+	arm_nblargs_nbl_offset = tag->u.snsc_nblargs.nbl_offset;
+
+	return 0;
+}
+
+__tagtable(ATAG_SNSC_NBLARGS, parse_tag_snsc_nblargs);
+
+#endif /* CONFIG_SNSC_NBLARGS */
+
 /*
  * Scan the tag table for this tag, and call its parse function.
  * The tag table is built by the linker from all the __tagtable
@@ -721,8 +840,10 @@ static struct init_tags {
 } init_tags __initdata = {
 	{ tag_size(tag_core), ATAG_CORE },
 	{ 1, PAGE_SIZE, 0xff },
+#ifndef CONFIG_EJ_NO_ATAG_MEM
 	{ tag_size(tag_mem32), ATAG_MEM },
 	{ MEM_SIZE },
+#endif
 	{ 0, ATAG_NONE }
 };
 
@@ -796,6 +917,32 @@ static struct machine_desc * __init setup_machine_tags(unsigned int nr)
 	struct tag *tags = (struct tag *)&init_tags;
 	struct machine_desc *mdesc = NULL, *p;
 	char *from = default_command_line;
+#ifdef CONFIG_CMDLINE_PHYS_OFFSET_ENABLE
+	char *kemco_p;
+	kemco_p = phys_to_virt(PHYS_OFFSET+CONFIG_CMDLINE_PHYS_OFFSET);
+	if (!strncmp("kemco", kemco_p, 5)){
+		char *p;
+		int n;
+		from = kemco_p+5;
+		printk(KERN_INFO "cmdline override at %p\n", from);
+		/* replace '\n' to ' ' */
+		p = from;
+		n = COMMAND_LINE_SIZE;
+		while (0 < n  &&  '\0' != *p) {
+			if ('\n' == *p || '\r' == *p) {
+				*p = ' ';
+				if (1 < n  &&  '*' == p[1]) { /* terminator? */
+					*p = '\0';
+					break;
+				}
+			}
+			p++;
+			n--;
+		}
+	} else {
+		printk(KERN_ERR "setup_arch(): invalid cmdline override @ 0x%08x. Using default cmdline.\n", (unsigned int)kemco_p);
+	}
+#endif /* CONFIG_CMDLINE_PHYS_OFFSET_ENABLE */
 
 	init_tags.mem.start = PHYS_OFFSET;
 
@@ -905,6 +1052,16 @@ void __init setup_arch(char **cmdline_p)
 	arm_memblock_init(&meminfo, mdesc);
 
 	paging_init(mdesc);
+#if defined(CONFIG_ARCH_EJ)
+	sched_clock_init();
+#endif
+#ifdef CONFIG_SNSC_NBLARGS
+       printk("NBLArgs: added %d entry.\n", nblargs_init());
+#endif /* CONFIG_SNSC_NBLARGS */
+#ifdef CONFIG_SNSC_BOOT_TIME
+	boot_time_init();
+	BOOT_TIME_ADD();
+#endif
 	request_standard_resources(mdesc);
 
 	unflatten_device_tree();
@@ -915,9 +1072,14 @@ void __init setup_arch(char **cmdline_p)
 #endif
 	reserve_crashkernel();
 
-	cpu_init();
 	tcm_init();
 
+#ifdef CONFIG_ZONE_DMA
+	if (mdesc->dma_zone_size) {
+		extern unsigned long arm_dma_zone_size;
+		arm_dma_zone_size = mdesc->dma_zone_size;
+	}
+#endif
 #ifdef CONFIG_MULTI_IRQ_HANDLER
 	handle_arch_irq = mdesc->handle_irq;
 #endif
@@ -945,6 +1107,14 @@ static int __init topology_init(void)
 		cpuinfo->cpu.hotpluggable = 1;
 		register_cpu(&cpuinfo->cpu, cpu);
 	}
+
+#ifdef CONFIG_NUMA
+	{
+		int i;
+		for_each_online_node(i)
+			register_one_node(i);
+	}
+#endif /* CONFIG_NUMA */
 
 	return 0;
 }
@@ -979,6 +1149,10 @@ static const char *hwcap_str[] = {
 	"neon",
 	"vfpv3",
 	"vfpv3d16",
+	"tls",
+	"vfpv4",
+	"idiva",
+	"idivt",
 	NULL
 };
 
@@ -1066,3 +1240,15 @@ const struct seq_operations cpuinfo_op = {
 	.stop	= c_stop,
 	.show	= c_show
 };
+
+#ifdef CONFIG_EXCEPTION_MONITOR
+int exception_check_mode = 3;
+static int __init set_exception_check(char *str)
+{
+	get_option(&str, &exception_check_mode);
+	return 1;
+}
+__setup("em=", set_exception_check);
+void (*exception_check)(int mode, struct pt_regs *regs) = NULL;
+EXPORT_SYMBOL(exception_check);
+#endif

@@ -418,6 +418,7 @@ postcore_initcall(amba_init);
 
 static int amba_get_enable_pclk(struct amba_device *pcdev)
 {
+#ifndef CONFIG_EJ_AMBA_VIRTUAL
 	struct clk *pclk = clk_get(&pcdev->dev, "apb_pclk");
 	int ret;
 
@@ -431,14 +432,19 @@ static int amba_get_enable_pclk(struct amba_device *pcdev)
 		clk_put(pclk);
 
 	return ret;
+#else
+	return 0;
+#endif
 }
 
 static void amba_put_disable_pclk(struct amba_device *pcdev)
 {
+#ifndef CONFIG_EJ_AMBA_VIRTUAL
 	struct clk *pclk = pcdev->pclk;
 
 	clk_disable(pclk);
 	clk_put(pclk);
+#endif
 }
 
 static int amba_get_enable_vcore(struct amba_device *pcdev)
@@ -563,7 +569,10 @@ static void amba_device_release(struct device *dev)
 
 	if (d->res.parent)
 		release_resource(&d->res);
+
+#ifndef CONFIG_EJ_AMBA_VIRTUAL
 	kfree(d);
+#endif
 }
 
 /**
@@ -591,7 +600,13 @@ int amba_device_register(struct amba_device *dev, struct resource *parent)
 		dev->dev.init_name = NULL;
 	}
 
+#ifndef CONFIG_EJ_AMBA_VIRTUAL
 	dev->dev.release = amba_device_release;
+#else
+	if (!dev->dev.release)
+		dev->dev.release = amba_device_release;
+#endif /* !CONFIG_EJ_AMBA_VIRTUAL */
+
 	dev->dev.bus = &amba_bustype;
 	dev->dev.dma_mask = &dev->dma_mask;
 	dev->res.name = dev_name(&dev->dev);
@@ -599,7 +614,11 @@ int amba_device_register(struct amba_device *dev, struct resource *parent)
 	if (!dev->dev.coherent_dma_mask && dev->dma_mask)
 		dev_warn(&dev->dev, "coherent dma mask is unset\n");
 
+#ifndef CONFIG_EJ_AMBA_VIRTUAL
 	ret = request_resource(parent, &dev->res);
+#else
+	ret = (dev->res.start || dev->res.end) ? request_resource(parent, &dev->res) : 0;
+#endif /* !CONFIG_EJ_AMBA_VIRTUAL */
 	if (ret)
 		goto err_out;
 

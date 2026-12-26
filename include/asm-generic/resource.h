@@ -66,6 +66,11 @@
 
 #ifdef __KERNEL__
 
+# ifdef CONFIG_EJ
+#  define _CORE_DEFAULT RLIM_INFINITY
+# else
+#  define _CORE_DEFAULT 0
+# endif
 /*
  * boot-time rlimit defaults for the init task:
  */
@@ -75,7 +80,7 @@
 	[RLIMIT_FSIZE]		= {  RLIM_INFINITY,  RLIM_INFINITY },	\
 	[RLIMIT_DATA]		= {  RLIM_INFINITY,  RLIM_INFINITY },	\
 	[RLIMIT_STACK]		= {       _STK_LIM,   _STK_LIM_MAX },	\
-	[RLIMIT_CORE]		= {              0,  RLIM_INFINITY },	\
+	[RLIMIT_CORE]		= {  _CORE_DEFAULT,  RLIM_INFINITY },	\
 	[RLIMIT_RSS]		= {  RLIM_INFINITY,  RLIM_INFINITY },	\
 	[RLIMIT_NPROC]		= {              0,              0 },	\
 	[RLIMIT_NOFILE]		= {   INR_OPEN_CUR,   INR_OPEN_MAX },	\

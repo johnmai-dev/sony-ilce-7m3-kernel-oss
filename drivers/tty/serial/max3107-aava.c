@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  max3107.c - spi uart protocol driver for Maxim 3107
  *  Based on max3100.c

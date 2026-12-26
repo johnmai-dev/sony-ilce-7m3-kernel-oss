@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* 
    BlueZ - Bluetooth protocol stack for Linux
    Copyright (C) 2000-2001 Qualcomm Incorporated
@@ -119,6 +120,7 @@ struct bt_sock {
 	struct list_head accept_q;
 	struct sock *parent;
 	u32 defer_setup;
+	void (*skb_msg_name)(struct sk_buff *, void *, int *);
 };
 
 struct bt_sock_list {

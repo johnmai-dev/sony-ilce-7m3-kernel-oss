@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  pNFS Objects layout implementation over open-osd initiator library
  *

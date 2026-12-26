@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Copyright (C) 1992, 1998-2006 Linus Torvalds, Ingo Molnar
  * Copyright (C) 2005-2006, Thomas Gleixner, Russell King
@@ -14,6 +15,8 @@
 #include <linux/kernel_stat.h>
 #include <linux/radix-tree.h>
 #include <linux/bitmap.h>
+#include <linux/rt_trace_lite.h>
+#include <linux/backtracetest.h>
 
 #include "internals.h"
 
@@ -110,6 +113,7 @@ struct irq_desc *irq_to_desc(unsigned int irq)
 {
 	return radix_tree_lookup(&irq_desc_tree, irq);
 }
+EXPORT_SYMBOL_GPL(irq_to_desc);
 
 static void delete_irq_desc(unsigned int irq)
 {
@@ -275,6 +279,7 @@ static void free_desc(unsigned int irq)
 {
 	dynamic_irq_cleanup(irq);
 }
+EXPORT_SYMBOL_GPL(irq_to_desc);
 
 static inline int alloc_descs(unsigned int start, unsigned int cnt, int node)
 {
@@ -299,7 +304,25 @@ int generic_handle_irq(unsigned int irq)
 
 	if (!desc)
 		return -EINVAL;
+
+#ifdef CONFIG_SNSC_LITE_IRQSOFF_EXT_IRQ_NO_TRACE
+	trace_hardirqs_on();
+#else
+	trace_off_mark_irq(0x510, irq);
+#endif
+
+	irq_handler_rt_trace_enter(irq);
+	backtrace_self_test_irq();
+
 	generic_handle_irq_desc(irq, desc);
+	irq_handler_rt_trace_exit(irq);
+
+#ifdef CONFIG_SNSC_LITE_IRQSOFF_EXT_IRQ_NO_TRACE
+	trace_hardirqs_off();
+#else
+	trace_off_mark_irq(0x520, irq);
+#endif
+
 	return 0;
 }
 EXPORT_SYMBOL_GPL(generic_handle_irq);

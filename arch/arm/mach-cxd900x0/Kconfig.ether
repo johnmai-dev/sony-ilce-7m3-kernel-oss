@@ -1,0 +1,7 @@
+config CXD900X0_SMC911X_INT
+	int "SMC911X: IRQ#"
+	default 3
+
+config CXD900X0_SRAMC_CSMASK_ERRATA
+	bool "SRAMC CS Mask ERRATA"
+	default n

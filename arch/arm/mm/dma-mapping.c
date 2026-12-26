@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/dma-mapping.c
  *
@@ -18,6 +19,13 @@
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/highmem.h>
+#ifdef CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP
+#include <linux/cpu.h>
+#include <linux/hardirq.h>
+#include <linux/stop_machine.h>
+#endif
+
+
 
 #include <asm/memory.h>
 #include <asm/highmem.h>
@@ -25,9 +33,16 @@
 #include <asm/tlbflush.h>
 #include <asm/sizes.h>
 
+#include "mm.h"
+
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+struct dma_cache_stat dma_cache_stats[DMA_CACHE_STAT_N];
+EXPORT_SYMBOL(dma_cache_stats);
+#endif /* CONFIG_EJ_DMA_CACHE_STAT */
+
 static u64 get_coherent_dma_mask(struct device *dev)
 {
-	u64 mask = ISA_DMA_THRESHOLD;
+	u64 mask = (u64)arm_dma_limit;
 
 	if (dev) {
 		mask = dev->coherent_dma_mask;
@@ -41,10 +56,10 @@ static u64 get_coherent_dma_mask(struct device *dev)
 			return 0;
 		}
 
-		if ((~mask) & ISA_DMA_THRESHOLD) {
+		if ((~mask) & (u64)arm_dma_limit) {
 			dev_warn(dev, "coherent DMA mask %#llx is smaller "
 				 "than system GFP_DMA mask %#llx\n",
-				 mask, (unsigned long long)ISA_DMA_THRESHOLD);
+				 mask, (u64)arm_dma_limit);
 			return 0;
 		}
 	}
@@ -422,6 +437,76 @@ void dma_free_coherent(struct device *dev, size_t size, void *cpu_addr, dma_addr
 }
 EXPORT_SYMBOL(dma_free_coherent);
 
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+static inline int is_outer_cacheable(const void *kaddr)
+{
+	unsigned long flags;
+	unsigned long par;
+
+	/*
+	 * local_irq_save() instaed of spin_lock_irqsave() is enough
+	 * here, because V2PCWPR and PAR are per-CPU register.
+	 */
+	local_irq_save(flags);
+
+	/* V2PCWPR */
+	asm volatile ( "mcr p15, 0, %0, c7, c8, 0" : : "r"(kaddr) );
+
+	/*
+	 * "isb" is required so that any change to CP15 registers is
+	 * guaranteed to be visible to subsequent instructions. See
+	 * ARMARM B3.12.4 for details.
+	 */
+	asm volatile ( "isb" );
+
+	/* PAR */
+	asm volatile ( "mrc p15, 0, %0, c7, c4, 0" : "=r"(par) );
+
+	local_irq_restore(flags);
+
+	/* For saftey, if translation failed, we do outer cache operations */
+	if (par & 1)
+		return 1;
+
+	/* PAR[3:2] == 0 is outer noncacheable, otherwise something cacheable */
+	return (par >> 2) & 0x3;
+}
+
+static inline int is_outer_cacheable_page(struct page *page)
+{
+	/* We always treat HighMem as outer cacheable */
+	if (PageHighMem(page))
+		return 1;
+
+	return is_outer_cacheable(page_address(page));
+}
+#endif
+
+#ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+/*
+ * The threshold of the size to flush entire L2 cache.
+ */
+static unsigned long outer_cache_threshold = ~0UL;
+module_param_named(l2th, outer_cache_threshold, ulong, S_IRUSR|S_IWUSR);
+
+static void __outer_sync_all(enum dma_data_direction direction)
+{
+#ifdef CONFIG_OUTER_CACHE
+	switch (direction) {
+	case DMA_TO_DEVICE:		/* writeback only */
+		outer_clean_all();
+		break;
+	case DMA_BIDIRECTIONAL:		/* writeback and invalidate */
+	case DMA_FROM_DEVICE:
+		outer_flush_all();
+		break;
+	default:
+		BUG();
+	}
+#endif /* CONFIG_OUTER_CACHE */
+}
+#endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
+
 /*
  * Make an area consistent for devices.
  * Note: Drivers should NOT use this function directly, as it will break
@@ -437,12 +522,30 @@ void ___dma_single_cpu_to_dev(const void *kaddr, size_t size,
 
 	dmac_map_area(kaddr, size, dir);
 
+#ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+	DMA_CACHE_STAT_INC(6, size);
+#endif
+	if (size > outer_cache_threshold) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(7, size);
+#endif
+		__outer_sync_all(dir);
+		return;
+	}
+#endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+	if (is_outer_cacheable(kaddr)) {
+#endif
 	paddr = __pa(kaddr);
 	if (dir == DMA_FROM_DEVICE) {
 		outer_inv_range(paddr, paddr + size);
 	} else {
 		outer_clean_range(paddr, paddr + size);
 	}
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+	} else { outer_sync(); }
+#endif
 	/* FIXME: non-speculating: flush on bidirectional mappings? */
 }
 EXPORT_SYMBOL(___dma_single_cpu_to_dev);
@@ -455,8 +558,14 @@ void ___dma_single_dev_to_cpu(const void *kaddr, size_t size,
 	/* FIXME: non-speculating: not required */
 	/* don't bother invalidating if DMA to device */
 	if (dir != DMA_TO_DEVICE) {
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+		if (is_outer_cacheable(kaddr)) {
+#endif
 		unsigned long paddr = __pa(kaddr);
 		outer_inv_range(paddr, paddr + size);
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+		} else { outer_sync(); }
+#endif
 	}
 
 	dmac_unmap_area(kaddr, size, dir);
@@ -467,25 +576,27 @@ static void dma_cache_maint_page(struct page *page, unsigned long offset,
 	size_t size, enum dma_data_direction dir,
 	void (*op)(const void *, size_t, int))
 {
+	unsigned long pfn;
+	size_t left = size;
+
+	pfn = page_to_pfn(page) + offset / PAGE_SIZE;
+	offset %= PAGE_SIZE;
+
 	/*
 	 * A single sg entry may refer to multiple physically contiguous
 	 * pages.  But we still need to process highmem pages individually.
 	 * If highmem is not configured then the bulk of this loop gets
 	 * optimized out.
 	 */
-	size_t left = size;
 	do {
 		size_t len = left;
 		void *vaddr;
 
+		page = pfn_to_page(pfn);
+
 		if (PageHighMem(page)) {
-			if (len + offset > PAGE_SIZE) {
-				if (offset >= PAGE_SIZE) {
-					page += offset / PAGE_SIZE;
-					offset %= PAGE_SIZE;
-				}
+			if (len + offset > PAGE_SIZE)
 				len = PAGE_SIZE - offset;
-			}
 			vaddr = kmap_high_get(page);
 			if (vaddr) {
 				vaddr += offset;
@@ -502,24 +613,59 @@ static void dma_cache_maint_page(struct page *page, unsigned long offset,
 			op(vaddr, len, dir);
 		}
 		offset = 0;
-		page++;
+		pfn++;
 		left -= len;
 	} while (left);
 }
-
+#if defined(CONFIG_EJ_FLUSH_ENTIRE_L2CACHE) && defined(CONFIG_EJ_DMA_MAP_SG)
+static void __dma_page_cpu_to_dev_inner(struct page *page, unsigned long off,
+					size_t size, enum dma_data_direction dir)
+{
+	if (arch_is_coherent())
+		return;
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+	DMA_CACHE_STAT_INC(0, size);
+#endif
+	if (PageReserved(page) && PageUncached(page)) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(1, size);
+#endif
+		return;
+	}
+#endif
+	dma_cache_maint_page(page, off, size, dir, dmac_map_area);
+}
+#endif
 void ___dma_page_cpu_to_dev(struct page *page, unsigned long off,
 	size_t size, enum dma_data_direction dir)
 {
 	unsigned long paddr;
-
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+	DMA_CACHE_STAT_INC(2, size);
+#endif
+	if (PageReserved(page) && PageUncached(page)) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(3, size);
+#endif
+		return;
+	}
+#endif
 	dma_cache_maint_page(page, off, size, dir, dmac_map_area);
 
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+	if (is_outer_cacheable_page(page)) {
+#endif
 	paddr = page_to_phys(page) + off;
 	if (dir == DMA_FROM_DEVICE) {
 		outer_inv_range(paddr, paddr + size);
 	} else {
 		outer_clean_range(paddr, paddr + size);
 	}
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+	} else { outer_sync(); }
+#endif
 	/* FIXME: non-speculating: flush on bidirectional mappings? */
 }
 EXPORT_SYMBOL(___dma_page_cpu_to_dev);
@@ -531,9 +677,26 @@ void ___dma_page_dev_to_cpu(struct page *page, unsigned long off,
 
 	/* FIXME: non-speculating: not required */
 	/* don't bother invalidating if DMA to device */
-	if (dir != DMA_TO_DEVICE)
+	if (dir != DMA_TO_DEVICE) {
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+		if (is_outer_cacheable_page(page)) {
+#endif
 		outer_inv_range(paddr, paddr + size);
+#ifdef CONFIG_SNSC_ARM_DMA_SKIP_OUTER_CACHE_OPS_FOR_OUTER_NONCACHEABLE_REGION
+		} else { outer_sync(); }
+#endif
+	}
 
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+	DMA_CACHE_STAT_INC(4, size);
+#endif
+	if (PageReserved(page) && PageUncached(page)) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(5, size);
+#endif
+	} else
+#endif
 	dma_cache_maint_page(page, off, size, dir, dmac_unmap_area);
 
 	/*
@@ -560,6 +723,73 @@ EXPORT_SYMBOL(___dma_page_dev_to_cpu);
  * Device ownership issues as mentioned for dma_map_single are the same
  * here.
  */
+#ifdef CONFIG_EJ_DMA_MAP_SG
+int dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
+		enum dma_data_direction dir)
+{
+	struct scatterlist *s;
+	int i;
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+	int all_uncached = 1;
+#else
+	int all_uncached = 0;
+#endif
+#ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+	unsigned long size = 0;
+#endif
+
+	BUG_ON(!valid_dma_direction(dir));
+
+	for_each_sg(sg, s, nents, i) {
+		struct page *page = sg_page(s);
+		s->dma_address = pfn_to_dma(dev, page_to_pfn(page)) + s->offset;
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+		if (!(PageReserved(page) && PageUncached(page))) {
+# ifdef CONFIG_PAGECACHE_PREALLOC
+			if (!PageNotOnCache(page) || dir != DMA_FROM_DEVICE ) {
+				all_uncached = 0;
+			}
+# else
+			all_uncached = 0;
+# endif
+		}
+#endif /* CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE */
+#ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+		size += sg->length;
+#endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
+	}
+
+	if (arch_is_coherent() || all_uncached) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(10, size);
+#endif
+		goto end;
+	}
+
+#ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+	DMA_CACHE_STAT_INC(8, size);
+#endif
+	if (size > outer_cache_threshold) {
+#ifdef CONFIG_EJ_DMA_CACHE_STAT
+		DMA_CACHE_STAT_INC(9, size);
+#endif
+		for_each_sg(sg, s, nents, i) {
+			__dma_page_cpu_to_dev_inner(sg_page(s), s->offset,
+						    s->length, dir);
+		}
+		__outer_sync_all(dir);
+		goto end;
+	}
+#endif
+	for_each_sg(sg, s, nents, i) {
+		__dma_page_cpu_to_dev(sg_page(s), s->offset, s->length, dir);
+	}
+end:
+	debug_dma_map_sg(dev, sg, nents, nents, dir);
+	return nents;
+}
+#else /* CONFIG_EJ_DMA_MAP_SG */
 int dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 		enum dma_data_direction dir)
 {
@@ -582,6 +812,7 @@ int dma_map_sg(struct device *dev, struct scatterlist *sg, int nents,
 		__dma_unmap_page(dev, sg_dma_address(s), sg_dma_len(s), dir);
 	return 0;
 }
+#endif /* CONFIG_EJ_DMA_MAP_SG */
 EXPORT_SYMBOL(dma_map_sg);
 
 /**
@@ -658,6 +889,143 @@ void dma_sync_sg_for_device(struct device *dev, struct scatterlist *sg,
 	debug_dma_sync_sg_for_device(dev, sg, nents, dir);
 }
 EXPORT_SYMBOL(dma_sync_sg_for_device);
+
+#ifdef CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP
+
+struct dma_dcache_all_flags {
+	unsigned int ready;
+	unsigned int complete;
+};
+
+struct dma_dcache_all_priv {
+	struct dma_dcache_all_flags *flags;
+	void (*func)(unsigned int cpu,
+		     unsigned int *ready, unsigned int *complete);
+};
+
+static struct dma_dcache_all_flags *dma_dcache_all_flags;
+static DEFINE_MUTEX(dma_dcache_all_mutex);
+static unsigned int dma_dcache_all_threshold;
+EXPORT_SYMBOL(dma_dcache_all_threshold);
+
+static int dma_dcache_all_handler(void *ptr)
+{
+	struct dma_dcache_all_priv *priv = ptr;
+
+	priv->func(raw_smp_processor_id(),
+		   &priv->flags->ready, &priv->flags->complete);
+
+	return 0;
+}
+
+/**
+ * dma_dcache_all
+ * @start: virtual start address of region
+ * @end: virtual end address of region
+ * @dcache_size: pointer to actual dcache size
+ * @func: pointer to function to do actual dcache ops
+ */
+int dma_dcache_all(unsigned long start, unsigned long end,
+		   unsigned int *dcache_size,
+		   void (*func)(unsigned int, unsigned int*, unsigned int*))
+{
+	int ret;
+	unsigned int cpu;
+	unsigned int threshold = dma_dcache_all_threshold;
+	struct dma_dcache_all_priv priv;
+
+	/* check to see if initialized */
+	if (unlikely(!dma_dcache_all_flags))
+		return 0;
+
+	/* check to see if can sleep */
+	if (in_atomic() || irqs_disabled())
+		return 0;
+
+	/* determine threshold */
+	if (!threshold && dcache_size)
+		threshold = *dcache_size;
+
+	/* check to see if should do dcache all ops */
+	if ((end - start) < threshold)
+		return 0;
+
+	/* acquire lock and cpus */
+	mutex_lock(&dma_dcache_all_mutex);
+
+	get_online_cpus();
+
+	/* setup flags */
+	dma_dcache_all_flags->ready    = 0;
+	dma_dcache_all_flags->complete = 0;
+
+	for_each_online_cpu(cpu) {
+		BUG_ON(cpu >= sizeof(unsigned int));
+		*((u_int8_t*)(&dma_dcache_all_flags->ready)    + cpu) = 1;
+		*((u_int8_t*)(&dma_dcache_all_flags->complete) + cpu) = 1;
+	}
+
+	/* do dcache all ops on each online cpu */
+	priv.flags = dma_dcache_all_flags;
+	priv.func  = func;
+
+	ret = stop_machine(dma_dcache_all_handler, &priv, &cpu_online_map);
+
+	/* free lock and cpus */
+	put_online_cpus();
+
+	mutex_unlock(&dma_dcache_all_mutex);
+
+	return !ret ? 1 : 0;
+}
+
+static int __init dma_dcache_all_init(void)
+{
+	dma_addr_t dummy;
+
+	/* allocate struct dma_dcache_all_flags */
+	dma_dcache_all_flags = dma_alloc_coherent(NULL,
+		sizeof(struct dma_dcache_all_flags), &dummy, GFP_KERNEL);
+	if (!dma_dcache_all_flags)
+		return -ENOMEM;
+
+	/* initialize threshold */
+	dma_dcache_all_threshold =
+		CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_THRESHOLD;
+
+	pr_info("dma_dcache_all_threshold = %u\n", dma_dcache_all_threshold);
+
+	return 0;
+}
+arch_initcall(dma_dcache_all_init);
+#endif /* CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP */
+
+/*
+ * Return whether the given device DMA address mask can be supported
+ * properly.  For example, if your device can only drive the low 24-bits
+ * during bus mastering, then you would pass 0x00ffffff as the mask
+ * to this function.
+ */
+int dma_supported(struct device *dev, u64 mask)
+{
+	if (mask < (u64)arm_dma_limit)
+		return 0;
+	return 1;
+}
+EXPORT_SYMBOL(dma_supported);
+
+int dma_set_mask(struct device *dev, u64 dma_mask)
+{
+	if (!dev->dma_mask || !dma_supported(dev, dma_mask))
+		return -EIO;
+
+#ifndef CONFIG_DMABOUNCE
+	*dev->dma_mask = dma_mask;
+#endif
+
+	return 0;
+}
+EXPORT_SYMBOL(dma_set_mask);
 
 #define PREALLOC_DMA_DEBUG_ENTRIES	4096
 

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *		INETPEER - A storage for permanent information about peers
  *

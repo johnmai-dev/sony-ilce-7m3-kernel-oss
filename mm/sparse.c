@@ -1,3 +1,4 @@
+/* 2008-12-16: File changed by Sony Corporation */
 /*
  * sparse memory mappings.
  */
@@ -46,12 +47,20 @@ int page_to_nid(struct page *page)
 }
 EXPORT_SYMBOL(page_to_nid);
 
+#ifdef CONFIG_SNSC_MEMPLUG
+inline void set_section_nid(unsigned long section_nr, int nid)
+#else
 static void set_section_nid(unsigned long section_nr, int nid)
+#endif
 {
 	section_to_node_table[section_nr] = nid;
 }
 #else /* !NODE_NOT_IN_PAGE_FLAGS */
+#ifdef CONFIG_SNSC_MEMPLUG
+inline void set_section_nid(unsigned long section_nr, int nid)
+#else
 static inline void set_section_nid(unsigned long section_nr, int nid)
+#endif
 {
 }
 #endif
@@ -87,7 +96,19 @@ static int __meminit sparse_index_init(unsigned long section_nr, int nid)
 	if (mem_section[root])
 		return -EEXIST;
 
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+	/*
+	 * If CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS==y, new secgrp may be
+	 * added to nodes other than node0. Let's say, node1. Node1 may not
+	 * exists when the secgrp is added. This this case,
+	 * sparse_index_alloc(nid) will fail. So we force it allocate
+	 * memory from node0 no matter what node the secgrp belongs to.
+	 */
+	section = sparse_index_alloc(0);
+#else
 	section = sparse_index_alloc(nid);
+#endif
+
 	if (!section)
 		return -ENOMEM;
 	/*
@@ -381,8 +402,13 @@ struct page __init *sparse_mem_map_populate(unsigned long pnum, int nid)
 		return map;
 
 	size = PAGE_ALIGN(sizeof(struct page) * PAGES_PER_SECTION);
+#ifdef CONFIG_SNSC_MEMPLUG
+	map = alloc_bootmem_node(NODE_DATA(nid), \
+				 sizeof(struct page) * PAGES_PER_SECTION);
+#else
 	map = __alloc_bootmem_node_high(NODE_DATA(nid), size,
 					 PAGE_SIZE, __pa(MAX_DMA_ADDRESS));
+#endif
 	return map;
 }
 void __init sparse_mem_maps_populate_node(struct page **map_map,
@@ -405,9 +431,13 @@ void __init sparse_mem_maps_populate_node(struct page **map_map,
 		return;
 	}
 
+#ifdef CONFIG_SNSC_MEMPLUG
+	map = alloc_bootmem_node(NODE_DATA(nodeid), size * map_count);
+#else
 	size = PAGE_ALIGN(size);
 	map = __alloc_bootmem_node_high(NODE_DATA(nodeid), size * map_count,
 					 PAGE_SIZE, __pa(MAX_DMA_ADDRESS));
+#endif
 	if (map) {
 		for (pnum = pnum_begin; pnum < pnum_end; pnum++) {
 			if (!present_section_nr(pnum))
@@ -619,10 +649,11 @@ static void __kfree_section_memmap(struct page *memmap, unsigned long nr_pages)
 {
 	return; /* XXX: Not implemented yet */
 }
-static void free_map_bootmem(struct page *page, unsigned long nr_pages)
+static void free_map_bootmem(struct page *memmap, unsigned long nr_pages)
 {
 }
 #else
+#ifndef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
 static struct page *__kmalloc_section_memmap(unsigned long nr_pages)
 {
 	struct page *page, *ret;
@@ -659,11 +690,12 @@ static void __kfree_section_memmap(struct page *memmap, unsigned long nr_pages)
 		free_pages((unsigned long)memmap,
 			   get_order(sizeof(struct page) * nr_pages));
 }
-
-static void free_map_bootmem(struct page *page, unsigned long nr_pages)
+#endif /* CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS */
+static void free_map_bootmem(struct page *memmap, unsigned long nr_pages)
 {
 	unsigned long maps_section_nr, removing_section_nr, i;
 	unsigned long magic;
+	struct page *page = virt_to_page(memmap);
 
 	for (i = 0; i < nr_pages; i++, page++) {
 		magic = (unsigned long) page->lru.next;
@@ -701,8 +733,10 @@ static void free_section_usemap(struct page *memmap, unsigned long *usemap)
 	 */
 	if (PageSlab(usemap_page)) {
 		kfree(usemap);
+#ifndef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
 		if (memmap)
 			__kfree_section_memmap(memmap, PAGES_PER_SECTION);
+#endif
 		return;
 	}
 
@@ -712,13 +746,10 @@ static void free_section_usemap(struct page *memmap, unsigned long *usemap)
 	 */
 
 	if (memmap) {
-		struct page *memmap_page;
-		memmap_page = virt_to_page(memmap);
-
 		nr_pages = PAGE_ALIGN(PAGES_PER_SECTION * sizeof(struct page))
 			>> PAGE_SHIFT;
 
-		free_map_bootmem(memmap_page, nr_pages);
+		free_map_bootmem(memmap, nr_pages);
 	}
 }
 
@@ -745,12 +776,24 @@ int __meminit sparse_add_one_section(struct zone *zone, unsigned long start_pfn,
 	ret = sparse_index_init(section_nr, pgdat->node_id);
 	if (ret < 0 && ret != -EEXIST)
 		return ret;
+#ifdef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
+	{
+		extern void * section_group_memmap;
+		extern int secgrp_memmap_start_sec_nr;
+		memmap = section_group_memmap +
+			(section_nr - secgrp_memmap_start_sec_nr)
+			* sizeof(struct page) * PAGES_PER_SECTION;
+	}
+#else
 	memmap = kmalloc_section_memmap(section_nr, pgdat->node_id, nr_pages);
+#endif
 	if (!memmap)
 		return -ENOMEM;
 	usemap = __kmalloc_section_usemap();
 	if (!usemap) {
+#ifndef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
 		__kfree_section_memmap(memmap, nr_pages);
+#endif
 		return -ENOMEM;
 	}
 
@@ -764,13 +807,19 @@ int __meminit sparse_add_one_section(struct zone *zone, unsigned long start_pfn,
 
 	ms->section_mem_map |= SECTION_MARKED_PRESENT;
 
+#ifdef CONFIG_SNSC_MEMPLUG
+	set_section_nid(section_nr, pgdat->node_id);
+#endif
+
 	ret = sparse_init_one_section(ms, section_nr, memmap, usemap);
 
 out:
 	pgdat_resize_unlock(pgdat, &flags);
 	if (ret <= 0) {
 		kfree(usemap);
+#ifndef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
 		__kfree_section_memmap(memmap, nr_pages);
+#endif
 	}
 	return ret;
 }

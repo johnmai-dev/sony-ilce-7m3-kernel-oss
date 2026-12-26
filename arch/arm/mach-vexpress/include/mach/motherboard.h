@@ -1,3 +1,4 @@
+/* 2011-10-25: File changed by Sony Corporation */
 #ifndef __MACH_MOTHERBOARD_H
 #define __MACH_MOTHERBOARD_H
 
@@ -124,6 +125,8 @@ int v2m_cfg_read(u32 devfn, u32 *data);
 #define V2M_CT_ID_CA9		0x0c000191
 #define V2M_CT_ID_UNSUPPORTED	0xff000191
 #define V2M_CT_ID_MASK		0xff000fff
+
+#define V2M_CT_ID_CA5_SMM	0x12000192
 
 struct ct_desc {
 	u32			id;

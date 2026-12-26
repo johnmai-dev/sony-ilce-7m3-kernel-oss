@@ -1,3 +1,4 @@
+/* 2012-03-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/sys_arm.c
  *
@@ -85,6 +86,7 @@ int kernel_execve(const char *filename,
 {
 	struct pt_regs regs;
 	int ret;
+	unsigned start_sp;
 
 	memset(&regs, 0, sizeof(struct pt_regs));
 	ret = do_execve(filename,
@@ -98,6 +100,11 @@ int kernel_execve(const char *filename,
 	 */
 	regs.ARM_r0 = ret;
 
+	if (calc_stack_size(current_stack_page())==DEF_STACK_SIZE)
+		start_sp = DEF_START_SP;
+	else
+		start_sp = ALT_START_SP;
+
 	/*
 	 * We were successful.  We won't be returning to our caller, but
 	 * instead to user space by manipulating the kernel stack.
@@ -107,15 +114,16 @@ int kernel_execve(const char *filename,
 		"mov	r2, %3\n\t"
 		"bl	memmove\n\t"	/* copy regs to top of stack */
 		"mov	r8, #0\n\t"	/* not a syscall */
-		"mov	r9, %0\n\t"	/* thread structure */
+		"mov	r9, %4\n\t"	/* thread structure */
 		"mov	sp, r0\n\t"	/* reposition stack pointer */
 		"b	ret_to_user"
 		:
-		: "r" (current_thread_info()),
-		  "Ir" (THREAD_START_SP - sizeof(regs)),
+		: "r" (current_stack_page()),
+		  "Ir" (start_sp - sizeof(regs)),
 		  "r" (&regs),
-		  "Ir" (sizeof(regs))
-		: "r0", "r1", "r2", "r3", "ip", "lr", "memory");
+		  "Ir" (sizeof(regs)),
+		  "r" (current_thread_info())
+		: "r0", "r1", "r2", "r3", "r8", "r9", "ip", "lr", "memory");
 
  out:
 	return ret;

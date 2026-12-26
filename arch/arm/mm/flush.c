@@ -1,3 +1,4 @@
+/* 2012-03-27: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/flush.c
  *
@@ -151,6 +152,18 @@ void flush_ptrace_access(struct vm_area_struct *vma, struct page *page,
  *
  * Note that this code needs to run on the current CPU.
  */
+#ifdef CONFIG_SNSC_PREVENT_MIGRATION_IN_CRITICAL_SECTION
+void copy_to_user_page(struct vm_area_struct *vma, struct page *page,
+		       unsigned long uaddr, void *dst, const void *src,
+		       unsigned long len)
+{
+	migrate_disable();
+	memcpy(dst, src, len);
+	flush_ptrace_access(vma, page, uaddr, dst, len);
+	migrate_enable();
+}
+#else /* CONFIG_SNSC_PREVENT_MIGRATION_IN_CRITICAL_SECTION*/
+
 void copy_to_user_page(struct vm_area_struct *vma, struct page *page,
 		       unsigned long uaddr, void *dst, const void *src,
 		       unsigned long len)
@@ -164,6 +177,8 @@ void copy_to_user_page(struct vm_area_struct *vma, struct page *page,
 	preempt_enable();
 #endif
 }
+#endif /* CONFIG_SNSC_PREVENT_MIGRATION_IN_CRITICAL_SECTION*/
+
 
 void __flush_dcache_page(struct address_space *mapping, struct page *page)
 {
@@ -230,14 +245,17 @@ static void __flush_dcache_aliases(struct address_space *mapping, struct page *p
 }
 
 #if __LINUX_ARM_ARCH__ >= 6
+
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+void smp_send_reschedule_allbutself(void);
+#endif
+
 void __sync_icache_dcache(pte_t pteval)
 {
 	unsigned long pfn;
 	struct page *page;
 	struct address_space *mapping;
 
-	if (!pte_present_user(pteval))
-		return;
 	if (cache_is_vipt_nonaliasing() && !pte_exec(pteval))
 		/* only flush non-aliasing VIPT caches for exec mappings */
 		return;
@@ -254,8 +272,24 @@ void __sync_icache_dcache(pte_t pteval)
 	if (!test_and_set_bit(PG_dcache_clean, &page->flags))
 		__flush_dcache_page(mapping, page);
 
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+		if (!cache_is_vivt()) {
+			cpus_clear(icache_invalidated);
+#ifdef CONFIG_SMP
+			smp_mb();
+			smp_send_reschedule_allbutself();
+#endif
+		}
+#else
+
 	if (pte_exec(pteval))
+#ifdef CONFIG_ARCH_EMXX
+		flush_cache_all();
+#else
 		__flush_icache_all();
+#endif
+#endif
+
 }
 #endif
 
@@ -296,14 +330,30 @@ void flush_dcache_page(struct page *page)
 		clear_bit(PG_dcache_clean, &page->flags);
 	else {
 		__flush_dcache_page(mapping, page);
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+		if (mapping && !cache_is_vivt())
+			cpus_clear(icache_invalidated);
+#endif
 		if (mapping && cache_is_vivt())
 			__flush_dcache_aliases(mapping, page);
+#ifndef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
 		else if (mapping)
 			__flush_icache_all();
+#endif
 		set_bit(PG_dcache_clean, &page->flags);
 	}
 }
 EXPORT_SYMBOL(flush_dcache_page);
+
+#ifdef CONFIG_EJ_CACHE_COHERENCY_EXPAND
+void coherent_page(struct page *page, int need_icache_coherency)
+{
+	if (cache_is_vipt_nonaliasing() && !need_icache_coherency)
+		return;
+	flush_dcache_page(page);
+}
+EXPORT_SYMBOL(coherent_page);
+#endif /* CONFIG_EJ_CACHE_COHERENCY_EXPAND */
 
 /*
  * Flush an anonymous page so that users of get_user_pages()

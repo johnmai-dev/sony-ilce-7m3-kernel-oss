@@ -28,6 +28,8 @@ source "drivers/md/Kconfig"
 
 source "drivers/target/Kconfig"
 
+source "drivers/hss/Kconfig"
+
 source "drivers/message/fusion/Kconfig"
 
 source "drivers/firewire/Kconfig"
@@ -126,4 +128,5 @@ source "drivers/hwspinlock/Kconfig"
 
 source "drivers/clocksource/Kconfig"
 
+source "drivers/udif/Kconfig"
 endmenu

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #define _FILE_OFFSET_BITS 64
 
 #include <linux/kernel.h>
@@ -736,10 +737,8 @@ static int perf_session_deliver_event(struct perf_session *session,
 	case PERF_RECORD_SAMPLE:
 		dump_sample(session, event, sample);
 		evsel = perf_evlist__id2evsel(session->evlist, sample->id);
-		if (evsel == NULL) {
+		if (evsel == NULL)
 			++session->hists.stats.nr_unknown_id;
-			return -1;
-		}
 		return ops->sample(event, sample, evsel, session);
 	case PERF_RECORD_MMAP:
 		return ops->mmap(event, sample, session);

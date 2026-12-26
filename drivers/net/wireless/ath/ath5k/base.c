@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*-
  * Copyright (c) 2002-2005 Sam Leffler, Errno Consulting
  * Copyright (c) 2004-2005 Atheros Communications, Inc.

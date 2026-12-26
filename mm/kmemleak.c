@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 /*
  * mm/kmemleak.c
  *
@@ -1251,7 +1252,7 @@ static void kmemleak_scan(void)
 		read_lock(&tasklist_lock);
 		do_each_thread(g, p) {
 			scan_block(task_stack_page(p), task_stack_page(p) +
-				   THREAD_SIZE, NULL, 0);
+				   calc_stack_size(p), NULL, 0);
 		} while_each_thread(g, p);
 		read_unlock(&tasklist_lock);
 	}

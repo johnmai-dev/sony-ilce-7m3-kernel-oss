@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * algif_skcipher: User-space interface for skcipher algorithms
  *

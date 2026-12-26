@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * fs/fs-writeback.c
  *
@@ -902,7 +903,9 @@ int bdi_writeback_thread(void *data)
 	long pages_written;
 
 	current->flags |= PF_SWAPWRITE;
+#ifndef CONFIG_EJ
 	set_freezable();
+#endif
 	wb->last_active = jiffies;
 
 	/*
@@ -985,7 +988,7 @@ static noinline void block_dump___mark_inode_dirty(struct inode *inode)
 
 		dentry = d_find_alias(inode);
 		if (dentry) {
-			spin_lock(&dentry->d_lock);
+			seq_spin_lock(&dentry->d_lock);
 			name = (const char *) dentry->d_name.name;
 		}
 		printk(KERN_DEBUG
@@ -993,7 +996,7 @@ static noinline void block_dump___mark_inode_dirty(struct inode *inode)
 		       current->comm, task_pid_nr(current), inode->i_ino,
 		       name, inode->i_sb->s_id);
 		if (dentry) {
-			spin_unlock(&dentry->d_lock);
+			seq_spin_unlock(&dentry->d_lock);
 			dput(dentry);
 		}
 	}
@@ -1349,6 +1352,49 @@ int sync_inode(struct inode *inode, struct writeback_control *wbc)
 	return ret;
 }
 EXPORT_SYMBOL(sync_inode);
+
+#ifdef CONFIG_SNSC_FS_OSYNC_INODE_ONLY
+/**
+ * generic_osync_inode_only - flush a inode to disk
+ * @inode: inode to write
+ *
+ * This can be called by file_write functions for files which have the
+ * O_SYNC flag set, to flush dirty writes to disk.
+ *
+ */
+
+int generic_osync_inode_only(struct inode *inode)
+{
+	int err = 0;
+	int need_write_inode_now = 0;
+	int err2;
+
+	spin_lock(&inode->i_lock);
+	if ((inode->i_state & I_DIRTY) && (inode->i_state & I_DIRTY_DATASYNC)) {
+		need_write_inode_now = 1;
+	}
+	spin_unlock(&inode->i_lock);
+
+	if (need_write_inode_now &&
+	    mapping_cap_writeback_dirty(inode->i_mapping)) {
+		struct writeback_control wbc = {
+			.sync_mode = WB_SYNC_ALL,
+			.nr_to_write = 0,
+		};
+
+		might_sleep();
+		err2 = sync_inode(inode, &wbc);
+		wait_on_inode(inode);
+		if (!err)
+			err = err2;
+	}
+	else
+		inode_sync_wait(inode);
+
+	return err;
+}
+EXPORT_SYMBOL(generic_osync_inode_only);
+#endif
 
 /**
  * sync_inode_metadata - write an inode to disk

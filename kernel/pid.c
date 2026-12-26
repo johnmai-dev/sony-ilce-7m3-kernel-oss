@@ -1,3 +1,4 @@
+/* 2012-03-14: File changed by Sony Corporation */
 /*
  * Generic pidhash and scalable, time-bounded PID allocator
  *
@@ -422,6 +423,9 @@ struct task_struct *find_task_by_pid_ns(pid_t nr, struct pid_namespace *ns)
 	rcu_lockdep_assert(rcu_read_lock_held());
 	return pid_task(find_pid_ns(nr, ns), PIDTYPE_PID);
 }
+#ifdef CONFIG_SNSC_MEMPLUG_TEST_SUITE
+EXPORT_SYMBOL_GPL(find_task_by_pid_ns);
+#endif
 
 struct task_struct *find_task_by_vpid(pid_t vnr)
 {

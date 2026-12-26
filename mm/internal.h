@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* internal.h: mm/ internal definitions
  *
  * Copyright (C) 2004 Red Hat, Inc. All Rights Reserved.

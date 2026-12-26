@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Detect hard and soft lockups on a system
  *
@@ -42,6 +43,20 @@ static DEFINE_PER_CPU(unsigned long, hrtimer_interrupts);
 static DEFINE_PER_CPU(unsigned long, hrtimer_interrupts_saved);
 static DEFINE_PER_CPU(struct perf_event *, watchdog_ev);
 #endif
+
+#define SOFTLOCKUP_THRESH_MIN 2
+
+static int softlockup_prio = MAX_RT_PRIO - 1;
+static int __init softlockup_prio_setup(char *str)
+{
+	softlockup_prio = simple_strtoul(str, NULL, 0);
+	if (softlockup_prio > MAX_RT_PRIO - 1) {
+		softlockup_prio = MAX_RT_PRIO - 1;
+	}
+
+	return 1;
+}
+__setup("softlockup_prio=", softlockup_prio_setup);
 
 /* boot commands */
 /*
@@ -89,6 +104,19 @@ static int __init nosoftlockup_setup(char *str)
 	return 1;
 }
 __setup("nosoftlockup", nosoftlockup_setup);
+
+static int __init softlockup_thresh_setup(char *str)
+{
+	watchdog_thresh = simple_strtoul(str, NULL, 0);
+	if (!watchdog_thresh) {
+		watchdog_enabled = 1;
+	} else if (watchdog_thresh < SOFTLOCKUP_THRESH_MIN) {
+		watchdog_thresh = SOFTLOCKUP_THRESH_MIN;
+	}
+
+	return 1;
+}
+__setup("softlockup_thresh=", softlockup_thresh_setup);
 /*  */
 
 /*
@@ -113,7 +141,7 @@ static unsigned long get_timestamp(int this_cpu)
 	return cpu_clock(this_cpu) >> 30LL;  /* 2^30 ~= 10^9 */
 }
 
-static unsigned long get_sample_period(void)
+static u64 get_sample_period(void)
 {
 	/*
 	 * convert watchdog_thresh from seconds to ns
@@ -121,7 +149,7 @@ static unsigned long get_sample_period(void)
 	 * increment before the hardlockup detector generates
 	 * a warning
 	 */
-	return get_softlockup_thresh() * (NSEC_PER_SEC / 5);
+	return get_softlockup_thresh() * ((u64)NSEC_PER_SEC / 5);
 }
 
 /* Commands for resetting the watchdog */
@@ -208,8 +236,10 @@ static struct perf_event_attr wd_hw_attr = {
 	.disabled	= 1,
 };
 
+static DEFINE_RAW_SPINLOCK(watchdog_output_lock);
+
 /* Callback function for perf event subsystem */
-static void watchdog_overflow_callback(struct perf_event *event, int nmi,
+static void watchdog_overflow_callback(struct perf_event *event,
 		 struct perf_sample_data *data,
 		 struct pt_regs *regs)
 {
@@ -234,10 +264,19 @@ static void watchdog_overflow_callback(struct perf_event *event, int nmi,
 		if (__this_cpu_read(hard_watchdog_warn) == true)
 			return;
 
-		if (hardlockup_panic)
+		/*
+		 * If early-printk is enabled then make sure we do not
+		 * lock up in printk() and kill console logging:
+		 */
+		printk_kill();
+
+		if (hardlockup_panic) {
 			panic("Watchdog detected hard LOCKUP on cpu %d", this_cpu);
-		else
+		} else {
+			raw_spin_lock(&watchdog_output_lock);
 			WARN(1, "Watchdog detected hard LOCKUP on cpu %d", this_cpu);
+			raw_spin_unlock(&watchdog_output_lock);
+		}
 
 		__this_cpu_write(hard_watchdog_warn, true);
 		return;
@@ -254,12 +293,23 @@ static void watchdog_interrupt_count(void)
 static inline void watchdog_interrupt_count(void) { return; }
 #endif /* CONFIG_HARDLOCKUP_DETECTOR */
 
+int snsc_force_softlockup_printk;
+
+static __init int enable_snsc_force_softlockup_printk(char *str)
+{
+	snsc_force_softlockup_printk = 1;
+	return 0;
+}
+early_param("snsc_force_softlockup_printk", enable_snsc_force_softlockup_printk);
+
+
 /* watchdog kicker functions */
 static enum hrtimer_restart watchdog_timer_fn(struct hrtimer *hrtimer)
 {
 	unsigned long touch_ts = __this_cpu_read(watchdog_touch_ts);
 	struct pt_regs *regs = get_irq_regs();
 	int duration;
+	int tmp_snsc_force_softlockup_printk;
 
 	/* kick the hardlockup detector */
 	watchdog_interrupt_count();
@@ -295,6 +345,13 @@ static enum hrtimer_restart watchdog_timer_fn(struct hrtimer *hrtimer)
 		if (__this_cpu_read(soft_watchdog_warn) == true)
 			return HRTIMER_RESTART;
 
+		/*
+		 * Allow printk() to flush to device
+		 */
+		tmp_snsc_force_softlockup_printk = snsc_force_softlockup_printk;
+		if (tmp_snsc_force_softlockup_printk)
+			bust_spinlocks(1);
+
 		printk(KERN_ERR "BUG: soft lockup - CPU#%d stuck for %us! [%s:%d]\n",
 			smp_processor_id(), duration,
 			current->comm, task_pid_nr(current));
@@ -304,6 +361,9 @@ static enum hrtimer_restart watchdog_timer_fn(struct hrtimer *hrtimer)
 			show_regs(regs);
 		else
 			dump_stack();
+
+		if (tmp_snsc_force_softlockup_printk)
+			bust_spinlocks(0);
 
 		if (softlockup_panic)
 			panic("softlockup: hung tasks");
@@ -320,7 +380,7 @@ static enum hrtimer_restart watchdog_timer_fn(struct hrtimer *hrtimer)
  */
 static int watchdog(void *unused)
 {
-	static struct sched_param param = { .sched_priority = MAX_RT_PRIO-1 };
+	struct sched_param param = { .sched_priority = softlockup_prio };
 	struct hrtimer *hrtimer = &__raw_get_cpu_var(watchdog_hrtimer);
 
 	sched_setscheduler(current, SCHED_FIFO, &param);
@@ -349,7 +409,8 @@ static int watchdog(void *unused)
 		set_current_state(TASK_INTERRUPTIBLE);
 	}
 	__set_current_state(TASK_RUNNING);
-
+	param.sched_priority = 0;
+	sched_setscheduler(current, SCHED_NORMAL, &param);
 	return 0;
 }
 
@@ -422,6 +483,7 @@ static void watchdog_prepare_cpu(int cpu)
 	WARN_ON(per_cpu(softlockup_watchdog, cpu));
 	hrtimer_init(hrtimer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	hrtimer->function = watchdog_timer_fn;
+	hrtimer->irqsafe = 1;
 }
 
 static int watchdog_enable(int cpu)

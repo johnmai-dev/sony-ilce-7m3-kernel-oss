@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * drivers/base/core.c - core driver model code (device registration, etc)
  *

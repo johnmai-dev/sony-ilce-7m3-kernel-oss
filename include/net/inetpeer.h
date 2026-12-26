@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *		INETPEER - A storage for permanent information about peers
  *
@@ -59,6 +60,7 @@ struct inet_peer {
 	};
 };
 
+#ifdef CONFIG_INETPEER
 void			inet_initpeers(void) __init;
 
 #define INETPEER_METRICS_NEW	(~(u32) 0)
@@ -110,5 +112,18 @@ static inline __u16	inet_getid(struct inet_peer *p, int more)
 	inet_peer_refcheck(p);
 	return atomic_add_return(more, &p->ip_id_count) - more;
 }
+#else
+
+#define inet_metrics_new(a) (0)
+static inline struct inet_peer *inet_getpeer_v4(__be32 v4daddr, int create) { return NULL; }
+#define inet_getpeer_v6(a, b) (0)
+static void inline inet_initpeers(void) { }
+static inline void inet_peer_refcheck(const struct inet_peer *p) { }
+#define inet_peer_xrlim_allow(a, b) (0)
+#define inet_getid(a, b) (0)
+#define inet_putpeer(a) do { } while (0)
+
+#endif
+
 
 #endif /* _NET_INETPEER_H */

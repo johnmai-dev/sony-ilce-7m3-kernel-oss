@@ -1,3 +1,4 @@
+/* 2012-03-05: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/thread_notify.h
  *
@@ -14,6 +15,7 @@
 
 #ifndef __ASSEMBLY__
 
+#ifndef CONFIG_EJ_NO_THREAD_NOTIFIER
 #include <linux/notifier.h>
 #include <asm/thread_info.h>
 
@@ -34,6 +36,11 @@ static inline void thread_notify(unsigned long rc, struct thread_info *thread)
 	extern struct atomic_notifier_head thread_notify_head;
 	atomic_notifier_call_chain(&thread_notify_head, rc, thread);
 }
+#else
+#define thread_register_notifier(n) do{(void)(n);-EPERM;}while(0)
+#define thread_unregister_notifier(n) do{(void)(n);-EPERM;}while(0)
+#define thread_notify(rc, thread) do{(void)(rc);(void)(thread);}while(0)
+#endif
 
 #endif
 

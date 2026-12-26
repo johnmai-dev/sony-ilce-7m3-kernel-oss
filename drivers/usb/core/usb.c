@@ -44,12 +44,18 @@
 
 #include "usb.h"
 
+#if (defined(CONFIG_USB_SONY_EXT))
+#include <linux/version.h>
+#include <linux/usb/gcore/usb_event.h>
+#include <linux/usb_sony_ext.h>
+#include <linux/uaccess.h>
+#endif /* (defined(CONFIG_USB_SONY_EXT)) */
 
 const char *usbcore_name = "usbcore";
 
-static int nousb;	/* Disable USB when built into kernel image */
+static bool nousb;	/* Disable USB when built into kernel image */
 
-#ifdef	CONFIG_USB_SUSPEND
+#ifdef	CONFIG_PM_RUNTIME
 static int usb_autosuspend_delay = 2;		/* Default delay value,
 						 * in seconds */
 module_param_named(autosuspend, usb_autosuspend_delay, int, 0644);
@@ -68,6 +74,8 @@ MODULE_PARM_DESC(autosuspend, "default autosuspend delay");
  * @alt_num: alternate interface setting number to search for.
  *
  * Search the configuration's interface cache for the given alt setting.
+ *
+ * Return: The alternate setting, if found. %NULL otherwise.
  */
 struct usb_host_interface *usb_find_alt_setting(
 		struct usb_host_config *config,
@@ -103,8 +111,7 @@ EXPORT_SYMBOL_GPL(usb_find_alt_setting);
  * @ifnum: the desired interface
  *
  * This walks the device descriptor for the currently active configuration
- * and returns a pointer to the interface with that particular interface
- * number, or null.
+ * to find the interface object with the particular interface number.
  *
  * Note that configuration descriptors are not required to assign interface
  * numbers sequentially, so that it would be incorrect to assume that
@@ -115,6 +122,9 @@ EXPORT_SYMBOL_GPL(usb_find_alt_setting);
  *
  * Don't call this function unless you are bound to one of the interfaces
  * on this device or you have locked the device!
+ *
+ * Return: A pointer to the interface that has @ifnum as interface number,
+ * if found. %NULL otherwise.
  */
 struct usb_interface *usb_ifnum_to_if(const struct usb_device *dev,
 				      unsigned ifnum)
@@ -139,8 +149,7 @@ EXPORT_SYMBOL_GPL(usb_ifnum_to_if);
  * @altnum: the desired alternate setting number
  *
  * This searches the altsetting array of the specified interface for
- * an entry with the correct bAlternateSetting value and returns a pointer
- * to that entry, or null.
+ * an entry with the correct bAlternateSetting value.
  *
  * Note that altsettings need not be stored sequentially by number, so
  * it would be incorrect to assume that the first altsetting entry in
@@ -149,6 +158,9 @@ EXPORT_SYMBOL_GPL(usb_ifnum_to_if);
  *
  * Don't call this function unless you are bound to the intf interface
  * or you have locked the device!
+ *
+ * Return: A pointer to the entry of the altsetting array of @intf that
+ * has @altnum as the alternate setting number. %NULL if not found.
  */
 struct usb_host_interface *usb_altnum_to_altsetting(
 					const struct usb_interface *intf,
@@ -191,6 +203,8 @@ static int __find_interface(struct device *dev, void *data)
  * This walks the bus device list and returns a pointer to the interface
  * with the matching minor and driver.  Note, this only works for devices
  * that share the USB major number.
+ *
+ * Return: A pointer to the interface with the matching major and @minor.
  */
 struct usb_interface *usb_find_interface(struct usb_driver *drv, int minor)
 {
@@ -209,6 +223,39 @@ struct usb_interface *usb_find_interface(struct usb_driver *drv, int minor)
 }
 EXPORT_SYMBOL_GPL(usb_find_interface);
 
+struct each_dev_arg {
+	void *data;
+	int (*fn)(struct usb_device *, void *);
+};
+
+static int __each_dev(struct device *dev, void *data)
+{
+	struct each_dev_arg *arg = (struct each_dev_arg *)data;
+
+	/* There are struct usb_interface on the same bus, filter them out */
+	if (!is_usb_device(dev))
+		return 0;
+
+	return arg->fn(container_of(dev, struct usb_device, dev), arg->data);
+}
+
+/**
+ * usb_for_each_dev - iterate over all USB devices in the system
+ * @data: data pointer that will be handed to the callback function
+ * @fn: callback function to be called for each USB device
+ *
+ * Iterate over all USB devices and call @fn for each, passing it @data. If it
+ * returns anything other than 0, we break the iteration prematurely and return
+ * that value.
+ */
+int usb_for_each_dev(void *data, int (*fn)(struct usb_device *, void *))
+{
+	struct each_dev_arg arg = {data, fn};
+
+	return bus_for_each_dev(&usb_bus_type, NULL, &arg, __each_dev);
+}
+EXPORT_SYMBOL_GPL(usb_for_each_dev);
+
 /**
  * usb_release_dev - free a usb device structure when all users of it are finished.
  * @dev: device that's been disconnected
@@ -225,6 +272,7 @@ static void usb_release_dev(struct device *dev)
 	hcd = bus_to_hcd(udev->bus);
 
 	usb_destroy_configuration(udev);
+	usb_release_bos_descriptor(udev);
 	usb_put_hcd(hcd);
 	kfree(udev->product);
 	kfree(udev->manufacturer);
@@ -232,7 +280,6 @@ static void usb_release_dev(struct device *dev)
 	kfree(udev);
 }
 
-#ifdef	CONFIG_HOTPLUG
 static int usb_dev_uevent(struct device *dev, struct kobj_uevent_env *env)
 {
 	struct usb_device *usb_dev;
@@ -247,14 +294,6 @@ static int usb_dev_uevent(struct device *dev, struct kobj_uevent_env *env)
 
 	return 0;
 }
-
-#else
-
-static int usb_dev_uevent(struct device *dev, struct kobj_uevent_env *env)
-{
-	return -ENODEV;
-}
-#endif	/* CONFIG_HOTPLUG */
 
 #ifdef	CONFIG_PM
 
@@ -273,7 +312,7 @@ static int usb_dev_prepare(struct device *dev)
 static void usb_dev_complete(struct device *dev)
 {
 	/* Currently used only for rebinding interfaces */
-	usb_resume(dev, PMSG_ON);	/* FIXME: change to PMSG_COMPLETE */
+	usb_resume_complete(dev);
 }
 
 static int usb_dev_suspend(struct device *dev)
@@ -315,7 +354,7 @@ static const struct dev_pm_ops usb_device_pm_ops = {
 	.thaw =		usb_dev_thaw,
 	.poweroff =	usb_dev_poweroff,
 	.restore =	usb_dev_restore,
-#ifdef CONFIG_USB_SUSPEND
+#ifdef CONFIG_PM_RUNTIME
 	.runtime_suspend =	usb_runtime_suspend,
 	.runtime_resume =	usb_runtime_resume,
 	.runtime_idle =		usb_runtime_idle,
@@ -325,7 +364,8 @@ static const struct dev_pm_ops usb_device_pm_ops = {
 #endif	/* CONFIG_PM */
 
 
-static char *usb_devnode(struct device *dev, mode_t *mode)
+static char *usb_devnode(struct device *dev,
+			 umode_t *mode/*, kuid_t *uid, kgid_t *gid*/)
 {
 	struct usb_device *usb_dev;
 
@@ -364,19 +404,22 @@ static unsigned usb_bus_is_wusb(struct usb_bus *bus)
  * controllers) should ever call this.
  *
  * This call may not be used in a non-sleeping context.
+ *
+ * Return: On success, a pointer to the allocated usb device. %NULL on
+ * failure.
  */
 struct usb_device *usb_alloc_dev(struct usb_device *parent,
 				 struct usb_bus *bus, unsigned port1)
 {
 	struct usb_device *dev;
-	struct usb_hcd *usb_hcd = container_of(bus, struct usb_hcd, self);
+	struct usb_hcd *usb_hcd = bus_to_hcd(bus);
 	unsigned root_hub = 0;
 
 	dev = kzalloc(sizeof(*dev), GFP_KERNEL);
 	if (!dev)
 		return NULL;
 
-	if (!usb_get_hcd(bus_to_hcd(bus))) {
+	if (!usb_get_hcd(usb_hcd)) {
 		kfree(dev);
 		return NULL;
 	}
@@ -395,6 +438,7 @@ struct usb_device *usb_alloc_dev(struct usb_device *parent,
 	dev->dev.dma_mask = bus->controller->dma_mask;
 	set_dev_node(&dev->dev, dev_to_node(bus->controller));
 	dev->state = USB_STATE_ATTACHED;
+	dev->lpm_disable_count = 1;
 	atomic_set(&dev->urbnum, 0);
 
 	INIT_LIST_HEAD(&dev->ep0.urb_list);
@@ -459,7 +503,7 @@ struct usb_device *usb_alloc_dev(struct usb_device *parent,
 		dev->authorized = 1;
 	else {
 		dev->authorized = usb_hcd->authorized_default;
-		dev->wusb = usb_bus_is_wusb(bus)? 1 : 0;
+		dev->wusb = usb_bus_is_wusb(bus) ? 1 : 0;
 	}
 	return dev;
 }
@@ -474,7 +518,7 @@ struct usb_device *usb_alloc_dev(struct usb_device *parent,
  * their probe() methods, when they bind to an interface, and release
  * them by calling usb_put_dev(), in their disconnect() methods.
  *
- * A pointer to the device with the incremented reference counter is returned.
+ * Return: A pointer to the device with the incremented reference counter.
  */
 struct usb_device *usb_get_dev(struct usb_device *dev)
 {
@@ -508,8 +552,7 @@ EXPORT_SYMBOL_GPL(usb_put_dev);
  * their probe() methods, when they bind to an interface, and release
  * them by calling usb_put_intf(), in their disconnect() methods.
  *
- * A pointer to the interface with the incremented reference counter is
- * returned.
+ * Return: A pointer to the interface with the incremented reference counter.
  */
 struct usb_interface *usb_get_intf(struct usb_interface *intf)
 {
@@ -562,7 +605,7 @@ EXPORT_SYMBOL_GPL(usb_put_intf);
  * disconnect; in some drivers (such as usb-storage) the disconnect()
  * or suspend() method will block waiting for a device reset to complete.
  *
- * Returns a negative error code for failure, otherwise 0.
+ * Return: A negative error code for failure, otherwise 0.
  */
 int usb_lock_device_for_reset(struct usb_device *udev,
 			      const struct usb_interface *iface)
@@ -601,14 +644,15 @@ EXPORT_SYMBOL_GPL(usb_lock_device_for_reset);
  * usb_get_current_frame_number - return current bus frame number
  * @dev: the device whose bus is being queried
  *
- * Returns the current frame number for the USB host controller
- * used with the given USB device.  This can be used when scheduling
+ * Return: The current frame number for the USB host controller used
+ * with the given USB device. This can be used when scheduling
  * isochronous requests.
  *
- * Note that different kinds of host controller have different
- * "scheduling horizons".  While one type might support scheduling only
- * 32 frames into the future, others could support scheduling up to
- * 1024 frames into the future.
+ * Note: Different kinds of host controller have different "scheduling
+ * horizons". While one type might support scheduling only 32 frames
+ * into the future, others could support scheduling up to 1024 frames
+ * into the future.
+ *
  */
 int usb_get_current_frame_number(struct usb_device *dev)
 {
@@ -658,11 +702,12 @@ EXPORT_SYMBOL_GPL(__usb_get_extra_descriptor);
  * @mem_flags: affect whether allocation may block
  * @dma: used to return DMA address of buffer
  *
- * Return value is either null (indicating no buffer could be allocated), or
- * the cpu-space pointer to a buffer that may be used to perform DMA to the
+ * Return: Either null (indicating no buffer could be allocated), or the
+ * cpu-space pointer to a buffer that may be used to perform DMA to the
  * specified device.  Such cpu-space buffers are returned along with the DMA
  * address (through the pointer provided).
  *
+ * Note:
  * These buffers are used with URB_NO_xxx_DMA_MAP set in urb->transfer_flags
  * to avoid behaviors like using "DMA bounce buffers", or thrashing IOMMU
  * hardware during URB completion/resubmit.  The implementation varies between
@@ -708,17 +753,18 @@ EXPORT_SYMBOL_GPL(usb_free_coherent);
  * usb_buffer_map - create DMA mapping(s) for an urb
  * @urb: urb whose transfer_buffer/setup_packet will be mapped
  *
- * Return value is either null (indicating no buffer could be mapped), or
- * the parameter.  URB_NO_TRANSFER_DMA_MAP is
- * added to urb->transfer_flags if the operation succeeds.  If the device
- * is connected to this system through a non-DMA controller, this operation
- * always succeeds.
+ * URB_NO_TRANSFER_DMA_MAP is added to urb->transfer_flags if the operation
+ * succeeds. If the device is connected to this system through a non-DMA
+ * controller, this operation always succeeds.
  *
  * This call would normally be used for an urb which is reused, perhaps
  * as the target of a large periodic transfer, with usb_buffer_dmasync()
  * calls to synchronize memory and dma state.
  *
  * Reverse the effect of this call with usb_buffer_unmap().
+ *
+ * Return: Either %NULL (indicating no buffer could be mapped), or @urb.
+ *
  */
 #if 0
 struct urb *usb_buffer_map(struct urb *urb)
@@ -823,9 +869,10 @@ EXPORT_SYMBOL_GPL(usb_buffer_unmap);
  * @sg: the scatterlist to map
  * @nents: the number of entries in the scatterlist
  *
- * Return value is either < 0 (indicating no buffers could be mapped), or
- * the number of DMA mapping array entries in the scatterlist.
+ * Return: Either < 0 (indicating no buffers could be mapped), or the
+ * number of DMA mapping array entries in the scatterlist.
  *
+ * Note:
  * The caller is responsible for placing the resulting DMA addresses from
  * the scatterlist into URB transfer buffer pointers, and for setting the
  * URB_NO_TRANSFER_DMA_MAP transfer flag in each of those URBs.
@@ -970,6 +1017,659 @@ static struct notifier_block usb_bus_nb = {
 	.notifier_call = usb_bus_notify,
 };
 
+/* [USB_SONY_EXT] define character device node. */
+#if (defined(CONFIG_USB_SONY_EXT))
+
+/* function prototypes. */
+/*! open node to use extended ioctl. */
+static int usb_sony_ext_open(struct inode *inode, struct file *filp);
+static int usb_sony_ext_release(struct inode *inode, struct file *filp);
+static long usb_sony_ext_ioctl(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg
+);
+
+
+static struct file_operations usb_sony_ext_fops=
+{
+	.owner=		THIS_MODULE,
+	.open=		usb_sony_ext_open,
+	.release=	usb_sony_ext_release,
+	.unlocked_ioctl = usb_sony_ext_ioctl,
+};
+
+
+struct usb_sony_ext usb_sony_ext_common=
+{
+	.flags=0,	/* only one process can open this character device. */
+#ifndef CONFIG_OSAL_UDIF
+	.cdev_sonymisc=
+	{	/*! sonymisc character device definition structure.	*/
+		.class=		DEV_CLASS_CHR,
+		.minor=		USB_SONY_EXT_MINOR_NUMBER,
+		.name=		USB_SONY_EXT_NAME,
+		.fops=		&usb_sony_ext_fops,
+		.gd=		NULL,	/*!< Not used. Not for character devices, for block devices. */
+	}
+	/* clear .event_callbacks with zero. */
+#endif
+};
+
+
+/* open handler to obtain event handle.
+*/
+static int usb_sony_ext_open(struct inode *inode, struct file *filp)
+{
+	PRINTK_SONY_EXT("Called.\n");
+    /* Only one process can open. */
+	if (test_and_set_bit
+		(USB_SONY_EXT_EXCLUSIVE_OPEN
+		,&(usb_sony_ext_common.flags)
+		)!=0) {
+		/* another process still open. */
+		PRINTK_SONY_EXT("Another process still open.\n");
+		return(-EBUSY);
+	}
+	/* nothing to do at open method. */
+
+	PRINTK_SONY_EXT("Success.\n");
+	return(0);
+}
+
+static int usb_sony_ext_release(struct inode *inode, struct file *filp)
+{
+	struct usb_sony_ext		*sony_ext;
+
+	PRINTK_SONY_EXT("Called.\n");
+
+	sony_ext=&usb_sony_ext_common;
+	
+    /* Clear flags open flag. */
+	clear_bit(
+		USB_SONY_EXT_EXCLUSIVE_OPEN
+		,&(sony_ext->flags)
+	);
+	/* Always success. */
+	return 0;
+}
+
+static int usb_sony_ext_ioctl_probe(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	int								res;
+	struct usb_sony_ext				*sony_ext;
+	struct usb_hostcore_probe_info	tmp_info;
+
+	PRINTK_SONY_EXT("Called. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+
+	sony_ext=&usb_sony_ext_common;
+
+	/* Copy structure from user space to kernel space. */
+	res=copy_from_user(&tmp_info,(__user void*)(arg), sizeof(tmp_info));
+	if (res!=0) {
+		/* Maybe invalid pointer. */
+		/* NOTE: We will not distinguish -EINVAL or -EFAULT. */
+		PRINTK_SONY_EXT("Fail to copy_from_user(). res=%d.\n",res);
+		return -EINVAL;
+	}
+	if (tmp_info.hndl==USB_SONY_EXT_EVENT_HANDLE_INVALID) {
+		/* Invalid handle. */
+		PRINTK_SONY_EXT("Invalid handle.\n");
+		return -EINVAL;
+	}
+
+	/* Grab semaphore. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. Maybe interrupted. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		res=-EINTR;
+		goto exit_sem_eintr;
+	}
+	/* Test handle is already registerd. */
+	if (sony_ext->event_callbacks.hndl!=USB_SONY_EXT_EVENT_HANDLE_INVALID) {
+		/* Already registerd. */
+		PRINTK_SONY_EXT("Already probed. res=%d.\n",res);
+		res=-EBUSY;
+		goto exit_ebusy;
+	}
+	/* Copy all structure members. */
+	memcpy(&(sony_ext->event_callbacks),&tmp_info,sizeof(sony_ext->event_callbacks));
+exit_ebusy:;
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+exit_sem_eintr:;
+	return(res);
+}
+
+static int usb_sony_ext_ioctl_remove(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	int								res;
+	struct usb_sony_ext				*sony_ext;
+
+	PRINTK_SONY_EXT("Called. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+
+	sony_ext=&usb_sony_ext_common;
+
+	/* Grab semaphore. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. Maybe interrupted. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		res=-EINTR;
+		goto exit_sem_eintr;
+	}
+	/* Clear handle. */
+	sony_ext->event_callbacks.hndl=USB_SONY_EXT_EVENT_HANDLE_INVALID;
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+exit_sem_eintr:;
+	return(res);
+}
+
+/*! sony misc character device ioctl method.
+	@arg inode	points i-node information.
+	@arg filp	kernel file pointer.
+	@arg cmd	ioctl command.
+	@arg arg	ioctl argument (pointer to additional information).
+	@return int	0:Success, -Exxx: Error, system call error number.
+*/
+static long usb_sony_ext_ioctl(
+	 struct file *filp,
+	 unsigned int cmd,
+	 unsigned long arg)
+{
+	if ( !filp ) {
+		/* Invalid call. maybe bug. */
+		return -EINVAL;
+	}
+	switch (cmd) {
+		case USB_IOC_HOSTCORE_PROBE: {
+			/* Connect USB Event core. */
+			return usb_sony_ext_ioctl_probe(
+				filp, cmd, arg
+			);
+		}
+		case USB_IOC_HOSTCORE_REMOVE: {
+			/* Disconnect USB Event core. */
+			return usb_sony_ext_ioctl_remove(
+				filp, cmd, arg
+			);
+		}
+		default: {
+			/* Invalid command */
+			PRINTK_SONY_EXT("Invalid ioctl command. cmd=0x%x, arg=0x%lx.\n", cmd, arg);
+			return -EINVAL;
+		}
+	}
+	/* May be not come here. */
+	return -EINVAL;
+
+}
+
+/*!	Initialize sony extensions.
+	@return int 0: Success, -Exxx: Failed with error code Exxx.
+*/
+static int usb_sony_ext_init(void)
+{
+	/* todo init semaphore, register sonymisc */
+	int								res;
+	struct usb_sony_ext				*sony_ext;
+#ifdef CONFIG_OSAL_UDIF
+    UDIF_DEVNODE *node;
+    UDIF_DEVNO devno;
+#endif
+
+	PRINTK_SONY_EXT("Called.\n");
+
+	res=0 /* Successed */;
+	sony_ext=&usb_sony_ext_common;
+
+	/* Initialize semaphore with unlocked. */
+	sema_init( &(sony_ext->sem_event), 1 );
+
+#ifdef CONFIG_OSAL_UDIF
+	/* Regitser udif character device. */
+	node = udif_device_node(UDIF_NODE_USB_CORE);
+	devno = UDIF_MKDEV(node->major, node->first_minor);
+
+	res = register_chrdev_region(devno, node->nr_minor, node->name);
+	if (res!=0) {
+		/* Fail to register udif character device. */
+		PRINTK_SONY_EXT("Fail to register udif character device. res=%d.\n",res);
+		return res;
+	}
+
+	cdev_init(&(sony_ext->cdev_udif), &usb_sony_ext_fops);
+
+	res = cdev_add(&(sony_ext->cdev_udif), devno, node->nr_minor);
+	if (res!=0) {
+		/* Fail to add character device. */
+		PRINTK_SONY_EXT("Fail to add character device. res=%d.\n",res);
+		unregister_chrdev_region(devno, node->nr_minor);
+	} else {
+		/* set flag udif device registered. */
+		set_bit(USB_SONY_EXT_SONYMISC_REGISTERD,&(sony_ext->flags));
+	}
+#else
+	/* Regitser sonymisc character device. */
+	res=sonymisc_register(&(sony_ext->cdev_sonymisc));
+	if (res!=0) {
+		/* Fail to register sonymisc character device. */
+		PRINTK_SONY_EXT("Fail to register sonymisc character device. res=%d.\n",res);
+	} else {
+		/* set flag sonymisc device registered. */
+		set_bit(USB_SONY_EXT_SONYMISC_REGISTERD,&(sony_ext->flags));
+	}
+#endif
+	return res;
+}
+
+/*! Cleanup sony extensions.
+	@return int 0: Success, -Exxx: Failed with error code Exxx.
+*/
+static int usb_sony_ext_cleanup(void)
+{
+	int								res;
+	int								r;
+	int								sem_downed;
+	struct usb_sony_ext				*sony_ext;
+#ifdef CONFIG_OSAL_UDIF
+    UDIF_DEVNODE *node;
+    UDIF_DEVNO devno;
+#endif
+
+	PRINTK_SONY_EXT("Called.\n");
+
+	res=0 /* successed */;
+	sony_ext=&usb_sony_ext_common;
+
+	/* Grab semaphore. */
+	sem_downed=1;
+	r=down_interruptible(&(sony_ext->sem_event));
+	if (r!=0) {
+		/* Fail to grab semaphore. */
+		res=r;
+		PRINTK_SONY_EXT("Fail to grab semaphore. r=%d.\n",r);
+		sem_downed=0;
+	}
+	if (test_and_clear_bit(USB_SONY_EXT_SONYMISC_REGISTERD,&(sony_ext->flags))!=0) {
+		/* Registered sonymisc driver. */
+#ifdef CONFIG_OSAL_UDIF
+		/* Deregister udif character device. */
+		node = udif_device_node(UDIF_NODE_USB_CORE);
+		devno = UDIF_MKDEV(node->major, node->first_minor);
+
+		cdev_del(&(sony_ext->cdev_udif));
+		unregister_chrdev_region(devno, node->nr_minor);
+#else
+		/* Deregister sonymisc character device. */
+		r=sonymisc_deregister(&(sony_ext->cdev_sonymisc));
+		if (r!=0) {
+			/* Fail to deregister sonymisc character device. */
+			res=r;
+			PRINTK_SONY_EXT("Fail to deregister sonymisc character device. r=%d.\n",r);
+		}
+#endif
+	}
+	/* Invalidate handle. */
+	sony_ext->event_callbacks.hndl=USB_SONY_EXT_EVENT_HANDLE_INVALID;
+	/* Release semaphore. */
+	if (sem_downed) {
+		/* Grabbed semaphore. */
+		up(&(sony_ext->sem_event));
+	}
+	return res;
+}
+
+/*! Translate internal LS/FS/HS/UNKNOWN code number into event information 
+    LS/FS/HS/UNKNOWN code number.
+	@arg spped internal (USB core) style LS/FS/HS code number.
+	@return unsigned char sony extension event style LS/FS/HS/UNKNOWN \
+	        code number.
+*/
+static unsigned char usb_sony_ext_build_connect_info_speed(unsigned char speed)
+{
+	switch (speed) {
+		case USB_SPEED_LOW:
+			/* Low speed. */
+			return(USB_HOSTCORE_SPEED_LS);
+		case USB_SPEED_FULL: {
+			/* Full speed. */
+			return(USB_HOSTCORE_SPEED_FS);
+		}
+		case USB_SPEED_HIGH: {
+			/* High speed. */
+			return(USB_HOSTCORE_SPEED_HS);
+		}
+		case USB_SPEED_SUPER: {
+			/* Super speed. */
+			return(USB_HOSTCORE_SPEED_SS);
+		}
+		default: {
+			/* note: if speed is USB_SPEED_VARIABLE, come here. */
+			/* VARIABLE means connected by wireless, so called WUSB. */
+			return(USB_HOSTCORE_SPEED_UNKNOWN);
+		}
+	}
+	return(USB_HOSTCORE_SPEED_UNKNOWN);
+}
+
+/*! Build connect event information.
+	@arg udev				USB device connected.
+	@arg intf				USB device interface which is enabled.
+	@arg buf				Points buffer to build event information.
+	@arg buf_len			sizeof buffer pointed by buf.
+	@return unsigned char	length of event information.
+*/
+static unsigned char usb_sony_ext_build_connect_info
+	(struct usb_device *udev, struct usb_host_config *hconfig, unsigned char *buf, unsigned buf_len)
+{	unsigned							n;
+	struct 	usb_connect_device				*conn_dev;
+	struct usb_device_descriptor			*dev_desc;
+
+	if ((!udev) || (!hconfig) || (!buf) || (buf_len<=sizeof(struct usb_connect_device))) {
+		/* Invalid argument(s). */
+		PRINTK_SONY_EXT("Invalid argument. udev=0x%p, hconfig=0x%p, buf=0x%p, buf_len=0x%x.\n"
+			,udev,hconfig,buf,buf_len
+		);
+		return(0 /* No information is builded. */);
+	}
+
+	conn_dev=(struct usb_connect_device*)buf;
+	dev_desc=&(udev->descriptor);
+	n=buf_len;
+
+	{	/* Build devide descriptor part. */
+
+		conn_dev->speed=usb_sony_ext_build_connect_info_speed(udev->speed);
+		conn_dev->address=udev->devnum;
+		/* NOTE: setup num_interface later. */
+		conn_dev->num_interface=0;
+		conn_dev->vendor_id=	le16_to_cpu(udev->descriptor.idVendor);
+		conn_dev->product_id=	le16_to_cpu(udev->descriptor.idProduct);
+		conn_dev->bcd_device=	le16_to_cpu(udev->descriptor.bcdDevice);
+		/* setup max_power. */
+		conn_dev->max_power=hconfig->desc.bMaxPower;
+		conn_dev->dev_class=	dev_desc->bDeviceClass;
+		conn_dev->dev_sub_class=dev_desc->bDeviceSubClass;
+		conn_dev->dev_protocol=	dev_desc->bDeviceProtocol;
+		/* NOTE: setup string_size(s) later. */
+		conn_dev->manufacturer_string_size=0;
+		conn_dev->product_string_size=0;
+		conn_dev->serial_string_size=0;
+		/* Update remainig space and pointer. */
+		n-=sizeof(*conn_dev);
+		if (n==0) {
+			/* No more space left. */
+			PRINTK_SONY_EXT("No more space to store device_descriptor.\n");
+			return(buf_len-n);
+		}
+		buf+=sizeof(*conn_dev);
+	}
+
+	{	/* Build Interface descriptor part. */
+		struct usb_interface_cache		**intf_cache_array;
+		unsigned						num_intf_cache_array;
+		struct usb_interface_cache		*intf_cache;
+		struct usb_host_interface		*hostif;
+		unsigned						num_altsetting;
+		unsigned						intfs_x_alts;
+		struct usb_connect_interface	*conn_intf;
+		unsigned						tmp_len;
+
+		/* Get pointer to usb_interface_cache array and the number of elements. */
+		intf_cache_array=&(hconfig->intf_cache[0]);
+		num_intf_cache_array=hconfig->desc.bNumInterfaces;
+		/* clear interface(s) * alternate(s) accumlator. */
+		intfs_x_alts=0;
+		while (num_intf_cache_array>0) {
+			/* loop while all interface(s) are scanned. */
+			intf_cache=(*intf_cache_array);
+			if (intf_cache) {
+				/* Valid interface. The pointer intf may be always valid. */
+				/* Accumlate alternates. */
+				intfs_x_alts+=intf_cache->num_altsetting;
+			}
+			intf_cache_array++;
+			num_intf_cache_array--;
+		}
+
+		/* Calculate all interfaces * alternates length. */
+		tmp_len=intfs_x_alts*(sizeof(*conn_intf));
+		if (tmp_len>n) {
+			/* Not enough space to hold all interface(s) x alternate(s) descriptor. */
+			PRINTK_SONY_EXT("No more space to store interface descriptor.\n");
+			return(buf_len-n);
+		}
+		/* Get pointer to usb_interface array and the number of elements. */
+		intf_cache_array=&(hconfig->intf_cache[0]);
+		num_intf_cache_array=hconfig->desc.bNumInterfaces;
+		/* Get message pointer to store interface(s). */
+		conn_intf=(struct usb_connect_interface*)buf;
+		while (num_intf_cache_array>0) {
+			/* loop while all interface(s) are scanned. */
+			intf_cache=(*intf_cache_array);
+			if (intf_cache) {
+				/* Valid interface. The pointer intf may be always valid. */
+				num_altsetting=intf_cache->num_altsetting;
+				hostif=&(intf_cache->altsetting[0]);
+				if (hostif) {
+					/* valid hostif (alternates) array pointer. */
+					while (num_altsetting>0) {
+						/* loop whle all alternates are copied. */
+						conn_intf->interface=		hostif->desc.bInterfaceNumber;
+						conn_intf->alternate=		hostif->desc.bAlternateSetting;
+						conn_intf->intf_class=		hostif->desc.bInterfaceClass;
+						conn_intf->intf_sub_class=	hostif->desc.bInterfaceSubClass;
+						conn_intf->intf_protocol=	hostif->desc.bInterfaceProtocol;
+						/* Step message pointer. */
+						conn_intf++;
+						/* Step next alternate. */
+						hostif++;
+						num_altsetting--;
+					}
+				}
+			}
+			intf_cache_array++;
+			num_intf_cache_array--;
+		}
+		conn_dev->num_interface=intfs_x_alts;
+		/* Update pointer and remains. */
+		buf+=tmp_len;
+		n-=tmp_len;
+	}
+
+	{	/* Build String Descriptor part. */
+		unsigned		str_size;
+		char			*str;
+		str=udev->manufacturer;
+		if (str!=NULL) {
+			/* There is manufacturer string. */
+			str_size=strlen(str);
+			if ((str_size)>n) {
+				/* No space to store manuafacturer string. */
+				PRINTK_SONY_EXT("No more space to store manufacturer.\n");
+				return(buf_len-n);
+			}
+			/* copy string, without NUL terminator. */
+			memcpy(buf,str,str_size);
+			conn_dev->manufacturer_string_size=(unsigned char)(str_size);
+			/* update buffer pointer and remains. */
+			buf+=str_size;
+			n-=str_size;
+		} else {
+			PRINTK_SONY_EXT("Null points manufacturer.\n");
+		}
+		str=udev->product;
+		if (str!=NULL) {
+			/* There is product string. */
+			str_size=strlen(str);
+			if ((str_size)>n) {
+				/* No space to store product string. */
+				PRINTK_SONY_EXT("No more space to store product.\n");
+				return(buf_len-n);
+			}
+			/* copy string, without NUL terminator. */
+			memcpy(buf,str,str_size);
+			conn_dev->product_string_size=(unsigned char)(str_size);
+			/* update buffer pointer and remains. */
+			buf+=str_size;
+			n-=str_size;
+		} else {
+			PRINTK_SONY_EXT("Null points product.\n");
+		}
+		str=udev->serial;
+		if (str!=NULL) {
+			/* There is serial string. */
+			str_size=strlen(str);
+			if ((str_size)>n) {
+				/* No space to store serial string. */
+				PRINTK_SONY_EXT("No more space to store serial.\n");
+				return(buf_len-n);
+			}
+			/* copy string, without NUL terminator. */
+			memcpy(buf,str,str_size);
+			conn_dev->serial_string_size=(unsigned char)(str_size);
+			/* update buffer pointer and remains. */
+			buf+=str_size;
+			n-=str_size;
+		}  else {
+			PRINTK_SONY_EXT("Null points serial.\n");
+		}
+	}
+
+	return(buf_len-n);
+}
+
+/* NOTE: Maximum is 255. Not 256. */
+#define USB_SONY_EXT_CONNECT_INFO_SIZE	(255)
+
+/* Issue event "connect".
+	@arg usb_device USB device happens connect.
+	@note Assuming one root hub(usb bus) in system.
+	      In the future we will need to inform "bus number" in event.
+		  We also be careful lost(turn NULL) "bus" member. To avoid
+		  "bus" be NULL, inc/dec reference or make copy or locking.
+*/
+int usb_sony_ext_event_connect(struct usb_device *udev,struct usb_host_config *hconfig)
+{	unsigned char	*buf;
+	unsigned		n;
+
+	struct usb_sony_ext				*sony_ext;
+	int								res;
+
+	sony_ext=&usb_sony_ext_common;
+	buf=kzalloc(USB_SONY_EXT_CONNECT_INFO_SIZE+sizeof(int /* slag */),GFP_ATOMIC);
+	if (!buf) {
+		/* can not allocate. */
+		return -ENOMEM;
+	}
+	/* Build event information. */
+	n=usb_sony_ext_build_connect_info(udev,hconfig,buf,USB_SONY_EXT_CONNECT_INFO_SIZE);
+
+	if (n==0) {
+		/* No information. */
+		res=-EINVAL;
+	}
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		goto EXIT_FREE;
+	}
+	if (test_and_set_bit(USB_DEVICE_FLAGS_SONY_EXT_EVENT_CONNECT,&(udev->flags_sony_ext))==0) {
+		/* First time to send connect. */
+		res=usb_event_add_queue(
+			USB_EVENT_PRI_NORMAL,
+			sony_ext->event_callbacks.event.connect,
+			sony_ext->event_callbacks.hndl,
+			USB_KEVENT_ID_HOSTCORE_CONNECT,
+			n,
+			buf
+		);
+	}
+
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d, connect=0x%p, hndl=0x%lx.\n"
+			,res
+			,sony_ext->event_callbacks.event.connect
+			,(unsigned long)(sony_ext->event_callbacks.hndl)
+		);
+	}
+	EXIT_FREE:;
+	kfree(buf);
+	return(res);
+}
+EXPORT_SYMBOL(usb_sony_ext_event_connect);
+
+
+/*	Issue event disconnect.
+	@arg udev USB device happens disconnect.
+	@note Assuming one root hub(usb bus) in system.
+	      In the future we will need to inform "bus number" in event.
+		  We also be careful lost(turn NULL) "bus" member. To avoid
+		  "bus" be NULL, inc/dec reference or make copy or locking.
+*/
+int usb_sony_ext_event_disconnect(struct usb_device *udev)
+{	struct			usb_disconnect_device_info	disconn_dev;
+
+	struct usb_sony_ext				*sony_ext;
+	int								res;
+
+	sony_ext=&usb_sony_ext_common;
+	/* Build event information. */
+	disconn_dev.address=udev->devnum;
+
+	/* Grab semaphore. To exclusive access to sony_ext members. */
+	res=down_interruptible(&(sony_ext->sem_event));
+	if (res!=0) {
+		/* Fail to grab semaphore. */
+		PRINTK_SONY_EXT("Fail to grab semaphore. res=%d.\n",res);
+		return(res);
+	}
+	if (test_and_clear_bit(USB_DEVICE_FLAGS_SONY_EXT_EVENT_CONNECT,&(udev->flags_sony_ext))!=0) {
+		/* Sent "connect" message before. */
+		res=usb_event_add_queue(
+			USB_EVENT_PRI_NORMAL,
+			sony_ext->event_callbacks.event.disconnect,
+			sony_ext->event_callbacks.hndl,
+			USB_KEVENT_ID_HOSTCORE_DISCONNECT,
+			sizeof(disconn_dev),
+			&disconn_dev
+		);
+	}
+	/* Release semaphore. */
+	up(&(sony_ext->sem_event));
+
+	if (res<0) {
+		/* Error issue event. But only do print message. */
+		PRINTK_SONY_EXT("Fail to send event. res=%d, disconnect=0x%p, hndl=0x%lx.\n"
+			,res
+			,sony_ext->event_callbacks.event.disconnect
+			,(unsigned long)(sony_ext->event_callbacks.hndl)
+		);
+	}
+	return(res);
+}
+EXPORT_SYMBOL(usb_sony_ext_event_disconnect);
+
+#else  /* (defined(CONFIG_USB_SONY_EXT)) */
+/* NOTHING */
+#endif /* (defined(CONFIG_USB_SONY_EXT)) */
+
 struct dentry *usb_debug_root;
 EXPORT_SYMBOL_GPL(usb_debug_root);
 
@@ -1009,11 +1709,13 @@ static int __init usb_init(void)
 		pr_info("%s: USB support disabled\n", usbcore_name);
 		return 0;
 	}
+	usb_init_pool_max();
 
 	retval = usb_debugfs_init();
 	if (retval)
 		goto out;
 
+	usb_acpi_register();
 	retval = bus_register(&usb_bus_type);
 	if (retval)
 		goto bus_register_failed;
@@ -1029,20 +1731,25 @@ static int __init usb_init(void)
 	retval = usb_devio_init();
 	if (retval)
 		goto usb_devio_init_failed;
-	retval = usbfs_init();
-	if (retval)
-		goto fs_init_failed;
 	retval = usb_hub_init();
 	if (retval)
 		goto hub_init_failed;
 	retval = usb_register_device_driver(&usb_generic_driver, THIS_MODULE);
+#if (defined(CONFIG_USB_SONY_EXT))
+	if (retval) {
+		goto register_device_driver_failed;
+	}
+	retval=usb_sony_ext_init();
+#endif /* (defined(CONFIG_USB_SONY_EXT)) */
 	if (!retval)
 		goto out;
-
+#if (defined(CONFIG_USB_SONY_EXT))
+	usb_sony_ext_cleanup();
+register_device_driver_failed:
+	usb_deregister_device_driver(&usb_generic_driver);
+#endif /* (defined(CONFIG_USB_SONY_EXT)) */
 	usb_hub_cleanup();
 hub_init_failed:
-	usbfs_cleanup();
-fs_init_failed:
 	usb_devio_cleanup();
 usb_devio_init_failed:
 	usb_deregister(&usbfs_driver);
@@ -1053,6 +1760,7 @@ major_init_failed:
 bus_notifier_failed:
 	bus_unregister(&usb_bus_type);
 bus_register_failed:
+	usb_acpi_unregister();
 	usb_debugfs_cleanup();
 out:
 	return retval;
@@ -1066,15 +1774,19 @@ static void __exit usb_exit(void)
 	/* This will matter if shutdown/reboot does exitcalls. */
 	if (nousb)
 		return;
-
+	
+#if (defined(CONFIG_USB_SONY_EXT))
+	usb_sony_ext_cleanup();
+#endif /* (defined(CONFIG_USB_SONY_EXT)) */
+	
 	usb_deregister_device_driver(&usb_generic_driver);
 	usb_major_cleanup();
-	usbfs_cleanup();
 	usb_deregister(&usbfs_driver);
 	usb_devio_cleanup();
 	usb_hub_cleanup();
 	bus_unregister_notifier(&usb_bus_type, &usb_bus_nb);
 	bus_unregister(&usb_bus_type);
+	usb_acpi_unregister();
 	usb_debugfs_cleanup();
 }
 

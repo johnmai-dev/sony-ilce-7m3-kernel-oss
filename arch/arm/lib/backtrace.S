@@ -1,3 +1,4 @@
+/* 2013-03-21: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/lib/backtrace.S
  *
@@ -99,9 +100,15 @@ for_each_frame:	tst	frame, mask		@ Check for address exceptions
 		teq	sv_fp, #0		@ zero saved fp means
 		beq	no_frame		@ no further frames
 
+#ifdef CONFIG_STACK_EXTENSIONS
+/* with stack extensions, a frame can be above or below the last one */
+		mov	frame, sv_fp		@ move to next frame
+		b	for_each_frame
+#else
 		cmp	sv_fp, frame		@ next frame must be
 		mov	frame, sv_fp		@ above the current frame
 		bhi	for_each_frame
+#endif	/* CONFIG_STACK_EXTENSIONS */ 
 
 1006:		adr	r0, .Lbad
 		mov	r1, frame

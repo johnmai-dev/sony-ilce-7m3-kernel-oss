@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  Driver for 8250/16550-type serial ports
  *
@@ -38,9 +39,14 @@
 #include <linux/nmi.h>
 #include <linux/mutex.h>
 #include <linux/slab.h>
+#include <linux/kdb.h>
 
 #include <asm/io.h>
 #include <asm/irq.h>
+
+#ifdef CONFIG_ARCH_EMXX
+#include <mach/pm.h>
+#endif
 
 #include "8250.h"
 
@@ -81,7 +87,7 @@ static unsigned int skip_txen_test; /* force skip of txen test at init time */
 #define DEBUG_INTR(fmt...)	do { } while (0)
 #endif
 
-#define PASS_LIMIT	256
+#define PASS_LIMIT	512
 
 #define BOTH_EMPTY 	(UART_LSR_TEMT | UART_LSR_THRE)
 
@@ -128,6 +134,10 @@ static const struct old_serial_port old_serial_port[] = {
 static unsigned long probe_rsa[PORT_RSA_MAX];
 static unsigned int probe_rsa_count;
 #endif /* CONFIG_SERIAL_8250_RSA  */
+
+#ifdef CONFIG_ARCH_EMXX
+static int serial8250_start_tx_sus_count[UART_NR];
+#endif
 
 struct uart_8250_port {
 	struct uart_port	port;
@@ -194,7 +204,11 @@ static const struct serial8250_config uart_config[] = {
 		.name		= "16550A",
 		.fifo_size	= 16,
 		.tx_loadsz	= 16,
+#ifdef CONFIG_ARCH_NE1
+		.fcr		= UART_FCR_ENABLE_FIFO | UART_FCR_R_TRIG_01,
+#else
 		.fcr		= UART_FCR_ENABLE_FIFO | UART_FCR_R_TRIG_10,
+#endif
 		.flags		= UART_CAP_FIFO,
 	},
 	[PORT_CIRRUS] = {
@@ -421,14 +435,32 @@ static void mem_serial_out(struct uart_port *p, int offset, int value)
 
 static void mem32_serial_out(struct uart_port *p, int offset, int value)
 {
+#ifdef CONFIG_ARCH_EMXX
+	int save_offset = offset;
+	offset = map_8250_out_reg(p, offset) << p->regshift;
+	if (save_offset == UART_TX)
+		writeb(value, p->membase + offset);
+	else
+		writel(value, p->membase + offset);
+#else
 	offset = map_8250_out_reg(p, offset) << p->regshift;
 	writel(value, p->membase + offset);
+#endif
 }
 
 static unsigned int mem32_serial_in(struct uart_port *p, int offset)
 {
+#ifdef CONFIG_ARCH_EMXX
+	int save_offset = offset;
+	offset = map_8250_in_reg(p, offset) << p->regshift;
+	if (save_offset == UART_RX)
+		return readb(p->membase + offset);
+	else
+		return readl(p->membase + offset);
+#else
 	offset = map_8250_in_reg(p, offset) << p->regshift;
 	return readl(p->membase + offset);
+#endif
 }
 
 static unsigned int au_serial_in(struct uart_port *p, int offset)
@@ -559,6 +591,7 @@ static void set_io_from_upio(struct uart_port *p)
 	up->cur_iotype = p->iotype;
 }
 
+#ifndef CONFIG_ARCH_EMXX
 static void
 serial_out_sync(struct uart_8250_port *up, int offset, int value)
 {
@@ -576,6 +609,7 @@ serial_out_sync(struct uart_8250_port *up, int offset, int value)
 		p->serial_out(p, offset, value);
 	}
 }
+#endif
 
 #define serial_in(up, offset)		\
 	(up->port.serial_in(&(up)->port, (offset)))
@@ -1078,7 +1112,11 @@ static void autoconfig_16550a(struct uart_8250_port *up)
 
 	DEBUG_AUTOCONF("iir1=%d iir2=%d ", status1, status2);
 
+#ifdef CONFIG_ARCH_EMXX
+	if (status1 == 7 && status2 == 7) {
+#else
 	if (status1 == 6 && status2 == 7) {
+#endif
 		up->port.type = PORT_16750;
 		up->capabilities |= UART_CAP_AFE | UART_CAP_SLEEP;
 		return;
@@ -1639,7 +1677,10 @@ static irqreturn_t serial8250_interrupt(int irq, void *dev_id)
 {
 	struct irq_info *i = dev_id;
 	struct list_head *l, *end = NULL;
-	int pass_counter = 0, handled = 0;
+#ifndef CONFIG_PREEMPT_RT_FULL
+	int pass_counter = 0;
+#endif
+	int handled = 0;
 
 	DEBUG_INTR("serial8250_interrupt(%d)...", irq);
 
@@ -1678,12 +1719,14 @@ static irqreturn_t serial8250_interrupt(int irq, void *dev_id)
 
 		l = l->next;
 
+#ifndef CONFIG_PREEMPT_RT_FULL
 		if (l == i->head && pass_counter++ > PASS_LIMIT) {
 			/* If we hit this, we're dead. */
 			printk_ratelimited(KERN_ERR
 				"serial8250: too much work for irq%d\n", irq);
 			break;
 		}
+#endif
 	} while (l != end);
 
 	spin_unlock(&i->lock);
@@ -1813,6 +1856,7 @@ static void serial8250_timeout(unsigned long data)
 	mod_timer(&up->timer, jiffies + uart_poll_timeout(&up->port));
 }
 
+#ifndef CONFIG_ARCH_EMXX
 static void serial8250_backup_timeout(unsigned long data)
 {
 	struct uart_8250_port *up = (struct uart_8250_port *)data;
@@ -1859,6 +1903,7 @@ static void serial8250_backup_timeout(unsigned long data)
 	mod_timer(&up->timer,
 		jiffies + uart_poll_timeout(&up->port) + HZ / 5);
 }
+#endif
 
 static unsigned int serial8250_tx_empty(struct uart_port *port)
 {
@@ -2028,7 +2073,9 @@ static int serial8250_startup(struct uart_port *port)
 	struct uart_8250_port *up =
 		container_of(port, struct uart_8250_port, port);
 	unsigned long flags;
+#ifndef CONFIG_ARCH_EMXX
 	unsigned char lsr, iir;
+#endif
 	int retval;
 
 	up->port.fifosize = uart_config[up->port.type].fifo_size;
@@ -2103,6 +2150,7 @@ static int serial8250_startup(struct uart_port *port)
 		serial_outp(up, UART_LCR, 0);
 	}
 
+#ifndef CONFIG_ARCH_EMXX
 	if (is_real_interrupt(up->port.irq)) {
 		unsigned char iir1;
 		/*
@@ -2152,6 +2200,7 @@ static int serial8250_startup(struct uart_port *port)
 		mod_timer(&up->timer, jiffies +
 			uart_poll_timeout(port) + HZ / 5);
 	}
+#endif
 
 	/*
 	 * If the "interrupt" for this port doesn't correspond with any
@@ -2199,6 +2248,7 @@ static int serial8250_startup(struct uart_port *port)
 	if (skip_txen_test || up->port.flags & UPF_NO_TXEN_TEST)
 		goto dont_test_tx_en;
 
+#ifndef CONFIG_ARCH_EMXX
 	/*
 	 * Do a quick test to see if we receive an
 	 * interrupt when we enable the TX irq.
@@ -2217,6 +2267,7 @@ static int serial8250_startup(struct uart_port *port)
 	} else {
 		up->bugs &= ~UART_BUG_TXEN;
 	}
+#endif
 
 dont_test_tx_en:
 	spin_unlock_irqrestore(&up->port.lock, flags);
@@ -2375,7 +2426,12 @@ serial8250_do_set_termios(struct uart_port *port, struct ktermios *termios,
 
 	if (up->capabilities & UART_CAP_FIFO && up->port.fifosize > 1) {
 		if (baud < 2400)
+#ifdef CONFIG_ARCH_EMXX
+			fcr = UART_FCR_ENABLE_FIFO | UART_FCR_TRIGGER_1
+						| UART_FCR7_64BYTE;
+#else
 			fcr = UART_FCR_ENABLE_FIFO | UART_FCR_TRIGGER_1;
+#endif
 		else
 			fcr = uart_config[up->port.type].fcr;
 	}
@@ -2553,6 +2609,9 @@ static unsigned int serial8250_port_size(struct uart_8250_port *pt)
 #ifdef CONFIG_ARCH_OMAP
 	if (is_omap_port(pt))
 		return 0x16 << pt->port.regshift;
+#endif
+#ifdef CONFIG_ARCH_EMXX
+	return 11 << pt->port.regshift;
 #endif
 	return 8 << pt->port.regshift;
 }
@@ -2894,14 +2953,14 @@ serial8250_console_write(struct console *co, const char *s, unsigned int count)
 
 	touch_nmi_watchdog();
 
-	local_irq_save(flags);
-	if (up->port.sysrq) {
-		/* serial8250_handle_port() already took the lock */
+	if (unlikely(in_kdb_printk())) {
 		locked = 0;
-	} else if (oops_in_progress) {
-		locked = spin_trylock(&up->port.lock);
-	} else
-		spin_lock(&up->port.lock);
+	} else {
+		if (up->port.sysrq || oops_in_progress)
+			locked = spin_trylock_irqsave(&up->port.lock, flags);
+		else
+			spin_lock_irqsave(&up->port.lock, flags);
+	}
 
 	/*
 	 *	First save the IER then disable the interrupts
@@ -2933,8 +2992,7 @@ serial8250_console_write(struct console *co, const char *s, unsigned int count)
 		check_modem_status(up);
 
 	if (locked)
-		spin_unlock(&up->port.lock);
-	local_irq_restore(flags);
+		spin_unlock_irqrestore(&up->port.lock, flags);
 }
 
 static int __init serial8250_console_setup(struct console *co, char *options)
@@ -2973,7 +3031,7 @@ static struct console serial8250_console = {
 	.device		= uart_console_device,
 	.setup		= serial8250_console_setup,
 	.early_setup	= serial8250_console_early_setup,
-	.flags		= CON_PRINTBUFFER | CON_ANYTIME,
+	.flags		= CON_PRINTBUFFER | CON_ANYTIME | CON_ATOMIC,
 	.index		= -1,
 	.data		= &serial8250_reg,
 };
@@ -3149,6 +3207,13 @@ static int __devexit serial8250_remove(struct platform_device *dev)
 	return 0;
 }
 
+#ifdef CONFIG_ARCH_EMXX
+static void serial8250_start_tx_sus(struct uart_port *port)
+{
+	serial8250_start_tx_sus_count[port->line]++;
+}
+#endif
+
 static int serial8250_suspend(struct platform_device *dev, pm_message_t state)
 {
 	int i;
@@ -3156,8 +3221,21 @@ static int serial8250_suspend(struct platform_device *dev, pm_message_t state)
 	for (i = 0; i < UART_NR; i++) {
 		struct uart_8250_port *up = &serial8250_ports[i];
 
+#ifdef CONFIG_ARCH_EMXX
+		if (emxx_sleep_while_idle) {
+			if (up->port.type != PORT_UNKNOWN)
+				if (!serial8250_tx_empty(&up->port))
+					return -1;
+		} else if (up->port.type != PORT_UNKNOWN
+				&& up->port.dev == &dev->dev) {
+			serial8250_start_tx_sus_count[i] = 0;
+			serial8250_pops.start_tx = serial8250_start_tx_sus;
+			uart_suspend_port(&serial8250_reg, &up->port);
+		}
+#else
 		if (up->port.type != PORT_UNKNOWN && up->port.dev == &dev->dev)
 			uart_suspend_port(&serial8250_reg, &up->port);
+#endif
 	}
 
 	return 0;
@@ -3167,15 +3245,50 @@ static int serial8250_resume(struct platform_device *dev)
 {
 	int i;
 
+#ifdef CONFIG_ARCH_EMXX
+	if (emxx_sleep_while_idle)
+		return 0;
+
+	for (i = 0; i < UART_NR; i++) {
+		struct uart_8250_port *up = &serial8250_ports[i];
+		if (up->port.type != PORT_UNKNOWN
+				 && up->port.dev == &dev->dev) {
+			serial8250_resume_port(i);
+		}
+	}
+	serial8250_pops.start_tx = serial8250_start_tx;
+	for (i = 0; i < UART_NR; i++) {
+		struct uart_8250_port *up = &serial8250_ports[i];
+		if (serial8250_start_tx_sus_count[i] > 1)
+			serial8250_start_tx(&up->port);
+	}
+#else
 	for (i = 0; i < UART_NR; i++) {
 		struct uart_8250_port *up = &serial8250_ports[i];
 
 		if (up->port.type != PORT_UNKNOWN && up->port.dev == &dev->dev)
 			serial8250_resume_port(i);
 	}
+#endif
 
 	return 0;
 }
+
+#ifdef CONFIG_ARCH_EMXX
+int serial8250_idle_suspend(void)
+{
+	pm_message_t state = { .event = 0, };
+
+	return serial8250_suspend(NULL, state);
+}
+EXPORT_SYMBOL(serial8250_idle_suspend);
+
+void serial8250_idle_resume(void)
+{
+	serial8250_resume(NULL);
+}
+EXPORT_SYMBOL(serial8250_idle_resume);
+#endif
 
 static struct platform_driver serial8250_isa_driver = {
 	.probe		= serial8250_probe,

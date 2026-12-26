@@ -1,3 +1,4 @@
+/* 2012-12-07: File changed by Sony Corporation */
 /*
  * Common code for low-level network console, dump, and debugger code
  *
@@ -65,10 +66,16 @@ static inline void netpoll_send_skb(struct netpoll *np, struct sk_buff *skb)
 static inline bool netpoll_rx(struct sk_buff *skb)
 {
 	struct netpoll_info *npinfo;
+#ifndef CONFIG_PREEMPT_RT_FULL
 	unsigned long flags;
+#endif
 	bool ret = false;
 
+#ifdef CONFIG_PREEMPT_RT_FULL
+	rcu_read_lock_bh();
+#else
 	local_irq_save(flags);
+#endif
 	npinfo = rcu_dereference_bh(skb->dev->npinfo);
 
 	if (!npinfo || (list_empty(&npinfo->rx_np) && !npinfo->rx_flags))
@@ -81,7 +88,11 @@ static inline bool netpoll_rx(struct sk_buff *skb)
 	spin_unlock(&npinfo->rx_lock);
 
 out:
+#ifdef CONFIG_PREEMPT_RT_FULL
+	rcu_read_unlock_bh();
+#else
 	local_irq_restore(flags);
+#endif
 	return ret;
 }
 

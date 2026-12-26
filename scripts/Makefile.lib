@@ -125,6 +125,11 @@ _cpp_flags += $(_sym_flags)
 _a_flags += $(_sym_flags)
 endif
 
+# Strip
+# ---------------------------------------------------------------------------
+
+quiet_cmd_strip = STRIP   $@
+cmd_strip = $(STRIP) $(strip-flags) -o $@ $<
 
 # If building the kernel in a separate objtree expand all occurrences
 # of -Idir to -I$(srctree)/dir except for absolute paths (starting with '/').

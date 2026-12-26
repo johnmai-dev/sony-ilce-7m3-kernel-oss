@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Functions related to softirq rq completions
  */
@@ -21,10 +22,18 @@ static void blk_done_softirq(struct softirq_action *h)
 {
 	struct list_head *cpu_list, local_list;
 
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 	local_irq_disable();
+#else
+	preempt_disable();
+#endif
 	cpu_list = &__get_cpu_var(blk_cpu_done);
 	list_replace_init(cpu_list, &local_list);
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 	local_irq_enable();
+#else
+	preempt_enable();
+#endif
 
 	while (!list_empty(&local_list)) {
 		struct request *rq;
@@ -35,7 +44,14 @@ static void blk_done_softirq(struct softirq_action *h)
 	}
 }
 
-#if defined(CONFIG_SMP) && defined(CONFIG_USE_GENERIC_SMP_HELPERS)
+#if defined(CONFIG_SMP) && defined(CONFIG_USE_GENERIC_SMP_HELPERS) && !defined(CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE)
+/*
+ * This function is called from hard interrupt context.
+ * So this can not used in CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION because we can
+ * not disable irq in __blk_complete_request() before calling
+ * __smp_call_function_single(). If we do not use below code then we can reomove
+ * the local_irq_disbale() used for protecting blk_cpu_done.
+ */
 static void trigger_softirq(void *data)
 {
 	struct request *rq = data;
@@ -50,6 +66,7 @@ static void trigger_softirq(void *data)
 		raise_softirq_irqoff(BLOCK_SOFTIRQ);
 
 	local_irq_restore(flags);
+	preempt_check_resched_rt();
 }
 
 /*
@@ -70,7 +87,7 @@ static int raise_blk_irq(int cpu, struct request *rq)
 
 	return 1;
 }
-#else /* CONFIG_SMP && CONFIG_USE_GENERIC_SMP_HELPERS */
+#else /* CONFIG_SMP && CONFIG_USE_GENERIC_SMP_HELPERS && !CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE*/
 static int raise_blk_irq(int cpu, struct request *rq)
 {
 	return 1;
@@ -87,11 +104,20 @@ static int __cpuinit blk_cpu_notify(struct notifier_block *self,
 	if (action == CPU_DEAD || action == CPU_DEAD_FROZEN) {
 		int cpu = (unsigned long) hcpu;
 
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 		local_irq_disable();
+#else
+		preempt_disable();
+#endif
 		list_splice_init(&per_cpu(blk_cpu_done, cpu),
 				 &__get_cpu_var(blk_cpu_done));
 		raise_softirq_irqoff(BLOCK_SOFTIRQ);
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 		local_irq_enable();
+#else
+		preempt_enable();
+#endif
+		preempt_check_resched_rt();
 	}
 
 	return NOTIFY_OK;
@@ -104,12 +130,18 @@ static struct notifier_block __cpuinitdata blk_cpu_notifier = {
 void __blk_complete_request(struct request *req)
 {
 	struct request_queue *q = req->q;
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 	unsigned long flags;
+#endif
 	int ccpu, cpu, group_cpu;
 
 	BUG_ON(!q->softirq_done_fn);
 
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 	local_irq_save(flags);
+#else
+	preempt_disable();
+#endif
 	cpu = smp_processor_id();
 	group_cpu = blk_cpu_to_group(cpu);
 
@@ -138,7 +170,12 @@ do_local:
 	} else if (raise_blk_irq(ccpu, req))
 		goto do_local;
 
+#ifndef CONFIG_SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
 	local_irq_restore(flags);
+#else
+	preempt_enable();
+#endif
+	preempt_check_resched_rt();
 }
 
 /**

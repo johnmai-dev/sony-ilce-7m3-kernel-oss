@@ -1,3 +1,4 @@
+/* 2009-04-07: File changed by Sony Corporation */
 /*
  * tracing clocks
  *
@@ -53,7 +54,7 @@ u64 notrace trace_clock_local(void)
  * jitter between CPUs. So it's a pretty scalable clock, but there
  * can be offsets in the trace data.
  */
-u64 notrace trace_clock(void)
+u64 notrace trace_clock_medium(void)
 {
 	return local_clock();
 }

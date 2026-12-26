@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/mmc/core/host.h
  *
@@ -36,6 +37,10 @@ static inline unsigned int mmc_host_clk_rate(struct mmc_host *host)
 #endif
 
 void mmc_host_deeper_disable(struct work_struct *work);
+
+#ifdef CONFIG_SNSC_MMC_CORE_MEMORY_LEAK_FIX
+void mmc_destroy_idr(void);
+#endif
 
 #endif
 

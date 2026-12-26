@@ -1,3 +1,4 @@
+/* 2011-07-08: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/map.h
  *
@@ -29,6 +30,18 @@ struct map_desc {
 #define MT_MEMORY_NONCACHED	11
 #define MT_MEMORY_DTCM		12
 #define MT_MEMORY_ITCM		13
+#ifdef CONFIG_ARCH_EJ
+#define MT_DEVICE_SO		14
+#define MT_DEVICE_NONSECURE	15
+#define MT_MEMORY_NC_XN         16
+#endif
+#ifdef CONFIG_ARM_MEMORY_INNERCACHED
+#ifdef CONFIG_ARCH_EJ
+#define MT_MEMORY_INNERCACHED 17
+#else
+#define MT_MEMORY_INNERCACHED 14
+#endif
+#endif
 
 #ifdef CONFIG_MMU
 extern void iotable_init(struct map_desc *, int);
@@ -40,6 +53,10 @@ extern const struct mem_type *get_mem_type(unsigned int type);
  */
 extern int ioremap_page(unsigned long virt, unsigned long phys,
 			const struct mem_type *mtype);
+# ifdef CONFIG_ARCH_EJ
+extern unsigned int memtype_io, memtype_uc;
+# endif /* CONFIG_ARCH_EJ */
+
 #else
 #define iotable_init(map,num)	do { } while (0)
 #endif

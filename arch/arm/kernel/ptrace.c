@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/ptrace.c
  *
@@ -21,11 +22,19 @@
 #include <linux/uaccess.h>
 #include <linux/perf_event.h>
 #include <linux/hw_breakpoint.h>
+#include <linux/module.h>
+#include <linux/marker.h>
+#include <linux/kallsyms.h>
+#include <trace/syscall.h>
 #include <linux/regset.h>
 
 #include <asm/pgtable.h>
 #include <asm/system.h>
 #include <asm/traps.h>
+#include <asm/unistd.h>
+
+#define CREATE_TRACE_POINTS
+#include <trace/events/syscalls.h>
 
 #define REG_PC	15
 #define REG_PSR	16
@@ -52,6 +61,29 @@
 #define BREAKINST_ARM	0xe7f001f0
 #define BREAKINST_THUMB	0xde01
 #endif
+
+DEFINE_TRACE(syscall_entry);
+DEFINE_TRACE(syscall_exit);
+
+
+void ltt_dump_sys_call_table(void *call_data)
+{
+	int i;
+	char namebuf[KSYM_NAME_LEN];
+
+	for (i = 0; i < __NR_syscall_max + 1; i++) {
+		sprint_symbol(namebuf, sys_call_table[i]);
+		__trace_mark(0, syscall_state, sys_call_table, call_data,
+			"id %d address %p symbol %s",
+			i, (void*)sys_call_table[i], namebuf);
+	}
+}
+EXPORT_SYMBOL_GPL(ltt_dump_sys_call_table);
+
+void ltt_dump_idt_table(void *call_data)
+{
+}
+EXPORT_SYMBOL_GPL(ltt_dump_idt_table);
 
 struct pt_regs_offset {
 	const char *name;
@@ -126,8 +158,9 @@ const char *regs_query_register_name(unsigned int offset)
  */
 bool regs_within_kernel_stack(struct pt_regs *regs, unsigned long addr)
 {
-	return ((addr & ~(THREAD_SIZE - 1))  ==
-		(kernel_stack_pointer(regs) & ~(THREAD_SIZE - 1)));
+	return ((addr & ~(calc_stack_size(addr) - 1))  ==
+		(kernel_stack_pointer(regs) &
+			 ~(calc_stack_size(kernel_stack_pointer(regs)) - 1)));
 }
 
 /**
@@ -228,34 +261,12 @@ static struct undef_hook thumb_break_hook = {
 	.fn		= break_trap,
 };
 
-static int thumb2_break_trap(struct pt_regs *regs, unsigned int instr)
-{
-	unsigned int instr2;
-	void __user *pc;
-
-	/* Check the second half of the instruction.  */
-	pc = (void __user *)(instruction_pointer(regs) + 2);
-
-	if (processor_mode(regs) == SVC_MODE) {
-		instr2 = *(u16 *) pc;
-	} else {
-		get_user(instr2, (u16 __user *)pc);
-	}
-
-	if (instr2 == 0xa000) {
-		ptrace_break(current, regs);
-		return 0;
-	} else {
-		return 1;
-	}
-}
-
 static struct undef_hook thumb2_break_hook = {
-	.instr_mask	= 0xffff,
-	.instr_val	= 0xf7f0,
+	.instr_mask	= 0xffffffff,
+	.instr_val	= 0xf7f0a000,
 	.cpsr_mask	= PSR_T_BIT,
 	.cpsr_val	= PSR_T_BIT,
-	.fn		= thumb2_break_trap,
+	.fn		= break_trap,
 };
 
 static int __init ptrace_break_init(void)
@@ -396,7 +407,7 @@ static long ptrace_hbp_idx_to_num(int idx)
 /*
  * Handle hitting a HW-breakpoint.
  */
-static void ptrace_hbptriggered(struct perf_event *bp, int unused,
+static void ptrace_hbptriggered(struct perf_event *bp,
 				     struct perf_sample_data *data,
 				     struct pt_regs *regs)
 {
@@ -628,6 +639,7 @@ static int gpr_set(struct task_struct *target,
 	return 0;
 }
 
+#ifdef CONFIG_HAVE_FPSTATE
 static int fpa_get(struct task_struct *target,
 		   const struct user_regset *regset,
 		   unsigned int pos, unsigned int count,
@@ -651,7 +663,7 @@ static int fpa_set(struct task_struct *target,
 		&thread->fpstate,
 		0, sizeof(struct user_fp));
 }
-
+#endif
 #ifdef CONFIG_VFP
 /*
  * VFP register get/set implementations.
@@ -755,7 +767,9 @@ static int vfp_set(struct task_struct *target,
 
 enum arm_regset {
 	REGSET_GPR,
+#ifdef CONFIG_HAVE_FPSTATE
 	REGSET_FPR,
+#endif
 #ifdef CONFIG_VFP
 	REGSET_VFP,
 #endif
@@ -770,6 +784,7 @@ static const struct user_regset arm_regsets[] = {
 		.get = gpr_get,
 		.set = gpr_set
 	},
+#ifdef CONFIG_HAVE_FPSTATE
 	[REGSET_FPR] = {
 		/*
 		 * For the FPA regs in fpstate, the real fields are a mixture
@@ -782,6 +797,7 @@ static const struct user_regset arm_regsets[] = {
 		.get = fpa_get,
 		.set = fpa_set
 	},
+#endif
 #ifdef CONFIG_VFP
 	[REGSET_VFP] = {
 		/*
@@ -837,6 +853,7 @@ long arch_ptrace(struct task_struct *child, long request,
 						    datap);
 			break;
 
+#ifdef CONFIG_HAVE_FPSTATE
 		case PTRACE_GETFPREGS:
 			ret = copy_regset_to_user(child,
 						  &user_arm_view, REGSET_FPR,
@@ -850,7 +867,7 @@ long arch_ptrace(struct task_struct *child, long request,
 						    0, sizeof(union fp_state),
 						    datap);
 			break;
-
+#endif
 #ifdef CONFIG_IWMMXT
 		case PTRACE_GETWMMXREGS:
 			ret = ptrace_getwmmxregs(child, datap);
@@ -880,7 +897,6 @@ long arch_ptrace(struct task_struct *child, long request,
 			ret = ptrace_setcrunchregs(child, datap);
 			break;
 #endif
-
 #ifdef CONFIG_VFP
 		case PTRACE_GETVFPREGS:
 			ret = copy_regset_to_user(child,
@@ -927,6 +943,18 @@ long arch_ptrace(struct task_struct *child, long request,
 asmlinkage int syscall_trace(int why, struct pt_regs *regs, int scno)
 {
 	unsigned long ip;
+
+	if (!why)
+		trace_syscall_entry(regs, scno);
+	else
+		trace_syscall_exit(regs->ARM_r0);
+
+	if (unlikely(test_thread_flag(TIF_SYSCALL_TRACEPOINT))) {
+		if (why)
+			trace_sys_exit(regs, regs->ARM_r0);
+		else
+			trace_sys_enter(regs, scno);
+	}
 
 	if (!test_thread_flag(TIF_SYSCALL_TRACE))
 		return scno;

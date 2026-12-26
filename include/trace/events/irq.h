@@ -1,3 +1,4 @@
+/* 2012-06-21: File changed by Sony Corporation */
 #undef TRACE_SYSTEM
 #define TRACE_SYSTEM irq
 
@@ -10,6 +11,44 @@ struct irqaction;
 struct softirq_action;
 
 #define softirq_name(sirq) { sirq##_SOFTIRQ, #sirq }
+#if defined(CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ) && \
+    defined(CONFIG_EJ_RCU_SONY)
+#define show_softirq_name(val)				\
+	__print_symbolic(val,				\
+			 softirq_name(HI),		\
+			 softirq_name(TIMER),		\
+			 softirq_name(NET_TX),		\
+			 softirq_name(NET_RX),		\
+			 softirq_name(BLOCK),		\
+			 softirq_name(BLOCK_IOPOLL),	\
+			 softirq_name(TASKLET),		\
+			 softirq_name(HRTIMER))
+#elif defined(CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ)
+#define show_softirq_name(val)				\
+	__print_symbolic(val,				\
+			 softirq_name(HI),		\
+			 softirq_name(TIMER),		\
+			 softirq_name(NET_TX),		\
+			 softirq_name(NET_RX),		\
+			 softirq_name(BLOCK),		\
+			 softirq_name(BLOCK_IOPOLL),	\
+			 softirq_name(TASKLET),		\
+			 softirq_name(HRTIMER),		\
+			 softirq_name(RCU))
+#elif defined(CONFIG_EJ_RCU_SONY)
+#define show_softirq_name(val)				\
+	__print_symbolic(val,				\
+			 softirq_name(HI),		\
+			 softirq_name(TIMER),		\
+			 softirq_name(NET_TX),		\
+			 softirq_name(NET_RX),		\
+			 softirq_name(BLOCK),		\
+			 softirq_name(BLOCK_IOPOLL),	\
+			 softirq_name(TASKLET),		\
+			 softirq_name(SCHED),		\
+			 softirq_name(HRTIMER))
+
+#else
 #define show_softirq_name(val)				\
 	__print_symbolic(val,				\
 			 softirq_name(HI),		\
@@ -22,6 +61,7 @@ struct softirq_action;
 			 softirq_name(SCHED),		\
 			 softirq_name(HRTIMER),		\
 			 softirq_name(RCU))
+#endif
 
 /**
  * irq_handler_entry - called immediately before the irq action handler

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * arch/arm/mach-ks8695/pci.c
  *
@@ -316,6 +317,9 @@ void __init ks8695_init_pci(struct ks8695_pci_cfg *cfg)
 		printk("PCI: KS8695 in guest mode, not initialising\n");
 		return;
 	}
+
+	pcibios_min_io = 0;
+	pcibios_min_mem = 0;
 
 	printk(KERN_INFO "PCI: Initialising\n");
 	ks8695_show_pciregs();

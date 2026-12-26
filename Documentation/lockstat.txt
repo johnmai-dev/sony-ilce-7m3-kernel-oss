@@ -63,9 +63,31 @@ applicable).
 It also tracks 4 contention points per class. A contention point is a call site
 that had to wait on lock acquisition.
 
+Lock statistics are collected per cpu.  The statistics are reported as the
+aggregate system wide totals by default, but the per cpu values can also be
+reported.
+
+When CONFIG_SNSC_RT_TRACE_LOCK_STAT=y, statistics collection is controlled by
+debug_1_rt_trace_enter() and debug_1_rt_trace_exit(), in addition to the
+control by /proc/sys/kernel/lock_stat.  Note that statistics will only
+be collected in the interval between the execution of debug_1_rt_trace_enter()
+and debug_1_rt_trace_exit().  For more information, see
+Documentation/rt_trace_templates.
+
  - CONFIGURATION
 
 Lock statistics are enabled via CONFIG_LOCK_STATS.
+
+Data to create histograms of wait and hold times are enabled via
+CONFIG_LOCK_STAT_HISTOGRAM.  This data requires a large amount of memory
+(2 MB for 64 bins, and reducing MAX_LOCKDEP_KEYS_BITS from 13 to 10).  The
+reported bins are counts of:
+
+  0     0 usec <= time < 1 usec
+  1     1 usec <= time < 2 usec
+  ...
+  62   62 usec <= time < 63 usec
+  63   63 usec <= time
 
  - USAGE
 
@@ -76,6 +98,22 @@ Enable collection of statistics:
 Disable collection of statistics:
 
 # echo 0 >/proc/sys/kernel/lock_stat
+
+Modify format of /proc/lock_stat to not include per cpu statistics (default):
+
+# echo 0 >/proc/sys/kernel/lock_stat_percpu
+
+Modify format of /proc/lock_stat to include per cpu statistics:
+
+# echo 1 >/proc/sys/kernel/lock_stat_percpu
+
+Modify format of /proc/lock_stat to not include histogram data (default):
+
+# echo 0 >/proc/sys/kernel/lock_stat_histogram
+
+Modify format of /proc/lock_stat to include histogram data:
+
+# echo 1 >/proc/sys/kernel/lock_stat_histogram
 
 Look at the current lock statistics:
 
@@ -162,17 +200,61 @@ double_rq_lock actually acquires a nested lock of two spinlocks.
 
 View the top contending locks:
 
-# grep : /proc/lock_stat | head
-              &inode->i_data.tree_lock-W:            15          21657           0.18     1093295.30 11547131054.85             58          10415           0.16          87.51        6387.60
-              &inode->i_data.tree_lock-R:             0              0           0.00           0.00           0.00          23302         231198           0.25           8.45       98023.38
-                             dcache_lock:          1037           1161           0.38          45.32         774.51           6611         243371           0.15         306.48       77387.24
-                         &inode->i_mutex:           161            286 18446744073709       62882.54     1244614.55           3653          20598 18446744073709       62318.60     1693822.74
-                         &zone->lru_lock:            94             94           0.53           7.33          92.10           4366          32690           0.29          59.81       16350.06
-              &inode->i_data.i_mmap_mutex:            79             79           0.40           3.77          53.03          11779          87755           0.28         116.93       29898.44
-                        &q->__queue_lock:            48             50           0.52          31.62          86.31            774          13131           0.17         113.08       12277.52
-                        &rq->rq_lock_key:            43             47           0.74          68.50         170.63           3706          33929           0.22         107.99       17460.62
-                      &rq->rq_lock_key#2:            39             46           0.75           6.68          49.03           2979          32292           0.17         125.17       17137.63
-                         tasklist_lock-W:            15             15           1.45          10.87          32.70           1201           7390           0.58          62.55       13648.47
+Changes for version 0.3.2 are:
+
+  - the size of the fields has been decreased to reduce the number of columns
+    in the report
+  - the header has been modified due to the smaller field sizes
+  - average wait time and average hold time added
+  - contention count is aligned with the header label "count"
+
+# less /proc/lock_stat
+lock_stat version 0.3.2
+------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                         -- contention --- --------- wait time ------------------- -- acquisition -- --------- hold time -------------------
+                             class name    bounce    count     min     avg        max        total   bounce   count     min     avg        max        total
+---------------------------------------- -------- -------- ------- ------- ---------- ------------ -------- -------- ------- ------- ---------- ------------
+
+                           cfd_data.lock:      27       27    1.83    5.85      14.39       157.95       40       42    1.53    4.63      14.24       194.34
+                           -------------
+                           cfd_data.lock                11                  [<c01a3c84>] generic_smp_call_function_interrupt+0x50/0x158
+                           cfd_data.lock                16                  [<c01a3cc8>] generic_smp_call_function_interrupt+0x94/0x158
+                           -------------
+                           cfd_data.lock                19                  [<c01a3c84>] generic_smp_call_function_interrupt+0x50/0x158
+                           cfd_data.lock                 8                  [<c01a3cc8>] generic_smp_call_function_interrupt+0x94/0x158
+
+............................................................................................................................................................
+
+                         cfd_data.lock#3:       4        4    3.29    5.75       7.61        23.01        7        7    1.56    5.88      17.09        41.18
+                         ---------------
+                         cfd_data.lock#3                 2                  [<c01a3c84>] generic_smp_call_function_interrupt+0x50/0x158
+                         cfd_data.lock#3                 2                  [<c01a3cc8>] generic_smp_call_function_interrupt+0x94/0x158
+                         ---------------
+                         cfd_data.lock#3                 3                  [<c01a3c84>] generic_smp_call_function_interrupt+0x50/0x158
+                         cfd_data.lock#3                 1                  [<c01a3cc8>] generic_smp_call_function_interrupt+0x94/0x158
+
+............................................................................................................................................................
+
+                    &irq_desc_lock_class:       0        0    0.00    0.00       0.00         0.00       24       36    2.52   12.16      32.54       437.73
+                     irq_controller_lock:       0        0    0.00    0.00       0.00         0.00        0       24    2.06    2.34       2.97        56.09
+                              xtime_lock:       0        0    0.00    0.00       0.00         0.00        0      111    9.62   10.79      17.09      1197.23
+                     &p->cred_exec_mutex:       0        0    0.00    0.00       0.00         0.00        0        1 14766.27 14766.27   14766.27     14766.27
+                             &fs->lock-W:       0        0    0.00    0.00       0.00         0.00        0        2   12.39   14.46      16.53        28.92
+
+
+View the top contending locks:
+
+#  grep : /proc/lock_stat | head
+                           cfd_data.lock:      27       27    1.83    5.85      14.39       157.95       40       42    1.53    4.63      14.24       194.34
+                         cfd_data.lock#3:       4        4    3.29    5.75       7.61        23.01        7        7    1.56    5.88      17.09        41.18
+                         cfd_data.lock#3:       4        4    3.29    5.75       7.61        23.01        7        7    1.56    5.88      17.09        41.18
+                         cfd_data.lock#2:       4        4    3.24    7.73      16.29        30.90        6        7    2.45    5.31      12.60        37.14
+                         cfd_data.lock#2:       4        4    3.24    7.73      16.29        30.90        6        7    2.45    5.31      12.60        37.14
+           (raw_spinlock_t *)(&rq->lock):       1        1    7.76    7.76       7.76         7.76       52     1490    2.34   11.76      40.17     17520.23
+                    &irq_desc_lock_class:       0        0    0.00    0.00       0.00         0.00       24       36    2.52   12.16      32.54       437.73
+                     irq_controller_lock:       0        0    0.00    0.00       0.00         0.00        0       24    2.06    2.34       2.97        56.09
+                     irq_controller_lock:       0        0    0.00    0.00       0.00         0.00        0       24    2.06    2.34       2.97        56.09
+                              xtime_lock:       0        0    0.00    0.00       0.00         0.00        0      111    9.62   10.79      17.09      1197.23
 
 Clear the statistics:
 

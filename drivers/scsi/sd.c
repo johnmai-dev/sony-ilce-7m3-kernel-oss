@@ -66,6 +66,10 @@
 #include "sd.h"
 #include "scsi_logging.h"
 
+#if (defined(CONFIG_SCSI_SONY_EXT))
+#include <scsi/scsi_sony_ext.h>
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
 MODULE_AUTHOR("Eric Youngdale");
 MODULE_DESCRIPTION("SCSI disk (sd) driver");
 MODULE_LICENSE("GPL");
@@ -2543,6 +2547,14 @@ static void sd_probe_async(void *data, async_cookie_t cookie)
 		  sdp->removable ? "removable " : "");
 	scsi_autopm_put_device(sdp);
 	put_device(&sdkp->dev);
+
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	/* Issue connect event. */
+	/* NOTE: The following numbers are for devices, not for partitions. */
+	sd_printk(KERN_NOTICE, sdkp, "event_connect_node %d,%d\n",gd->major, gd->first_minor);
+	scsi_sony_ext_event_connect_node(gd->major,gd->first_minor);
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+
 }
 
 /**
@@ -2667,6 +2679,20 @@ static int sd_remove(struct device *dev)
 	struct scsi_disk *sdkp;
 
 	sdkp = dev_get_drvdata(dev);
+	
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	{	struct gendisk	*gd;
+		if (sdkp) {
+			gd=sdkp->disk;
+			if (gd) {
+				/* Issue disconnect event. */
+				sd_printk(KERN_NOTICE, sdkp, "event_disconnect_node %d,%d\n",gd->major, gd->first_minor);
+				scsi_sony_ext_event_disconnect_node(gd->major,gd->first_minor);
+			}
+		}
+	}
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+	
 	scsi_autopm_get_device(sdkp->device);
 
 	async_synchronize_full();
@@ -2826,10 +2852,6 @@ static int __init init_sd(void)
 	if (err)
 		goto err_out;
 
-	err = scsi_register_driver(&sd_template.gendrv);
-	if (err)
-		goto err_out_class;
-
 	sd_cdb_cache = kmem_cache_create("sd_ext_cdb", SD_EXT_CDB_SIZE,
 					 0, 0, NULL);
 	if (!sd_cdb_cache) {
@@ -2843,7 +2865,14 @@ static int __init init_sd(void)
 		goto err_out_cache;
 	}
 
+	err = scsi_register_driver(&sd_template.gendrv);
+	if (err)
+		goto err_out_driver;
+
 	return 0;
+
+err_out_driver:
+	mempool_destroy(sd_cdb_pool);
 
 err_out_cache:
 	kmem_cache_destroy(sd_cdb_cache);
@@ -2867,17 +2896,22 @@ static void __exit exit_sd(void)
 
 	SCSI_LOG_HLQUEUE(3, printk("exit_sd: exiting sd driver\n"));
 
+	scsi_unregister_driver(&sd_template.gendrv);
 	mempool_destroy(sd_cdb_pool);
 	kmem_cache_destroy(sd_cdb_cache);
 
-	scsi_unregister_driver(&sd_template.gendrv);
 	class_unregister(&sd_disk_class);
 
 	for (i = 0; i < SD_MAJORS; i++)
 		unregister_blkdev(sd_major(i), "sd");
 }
 
+#ifdef CONFIG_SNSC_DEFERRED_INITCALLS_SCSI
+deferred_initcall(init_sd,
+		  CONFIG_SNSC_DEFERRED_INITCALLS_GROUP_BLK_DEV_SD);
+#else
 module_init(init_sd);
+#endif
 module_exit(exit_sd);
 
 static void sd_print_sense_hdr(struct scsi_disk *sdkp,

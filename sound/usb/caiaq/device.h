@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef CAIAQ_DEVICE_H
 #define CAIAQ_DEVICE_H
 

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * sysfs.h - definitions for the device driver filesystem
  *
@@ -27,6 +28,7 @@ struct attribute {
 	const char		*name;
 	mode_t			mode;
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
+	bool			ignore_lockdep:1;
 	struct lock_class_key	*key;
 	struct lock_class_key	skey;
 #endif
@@ -78,7 +80,21 @@ struct attribute_group {
 	.show	= _name##_show,					\
 }
 
+#define __ATTR_RW(_name) __ATTR(_name, (S_IWUSR | S_IRUGO),     \
+                        _name##_show, _name##_store)
+
 #define __ATTR_NULL { .attr = { .name = NULL } }
+
+#ifdef CONFIG_DEBUG_LOCK_ALLOC
+#define __ATTR_IGNORE_LOCKDEP(_name, _mode, _show, _store) {   \
+       .attr = {.name = __stringify(_name), .mode = _mode,     \
+                       .ignore_lockdep = true },               \
+       .show           = _show,                                \
+       .store          = _store,                               \
+}
+#else
+#define __ATTR_IGNORE_LOCKDEP  __ATTR
+#endif
 
 #define attr_name(_attr) (_attr).attr.name
 

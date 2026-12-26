@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/traps.c
  *
@@ -23,7 +24,13 @@
 #include <linux/kexec.h>
 #include <linux/delay.h>
 #include <linux/init.h>
+#include <trace/trap.h>
 #include <linux/sched.h>
+#include <linux/kprobes.h>
+#ifdef CONFIG_EXCEPTION_MONITOR
+#include <linux/exception_monitor.h>
+#include <linux/em_export.h>
+#endif
 
 #include <asm/atomic.h>
 #include <asm/cacheflush.h>
@@ -34,6 +41,9 @@
 #include <asm/tls.h>
 
 #include "signal.h"
+
+DEFINE_TRACE(trap_entry);
+DEFINE_TRACE(trap_exit);
 
 static const char *handler[]= { "prefetch abort", "data abort", "address exception", "interrupt" };
 
@@ -194,7 +204,9 @@ static void dump_backtrace(struct pt_regs *regs, struct task_struct *tsk)
 		printk("invalid frame pointer 0x%08x", fp);
 		ok = 0;
 	} else if (fp < (unsigned long)end_of_stack(tsk))
+#ifndef CONFIG_STACK_EXTENSIONS
 		printk("frame pointer underflow");
+#endif
 	printk("\n");
 
 	if (ok)
@@ -247,15 +259,19 @@ static int __die(const char *str, int err, struct thread_info *thread, struct pt
 
 	if (!user_mode(regs) || in_interrupt()) {
 		dump_mem(KERN_EMERG, "Stack: ", regs->ARM_sp,
-			 THREAD_SIZE + (unsigned long)task_stack_page(tsk));
+			 calc_stack_size(regs->ARM_sp) +
+			 (unsigned long)task_stack_page(tsk));
 		dump_backtrace(regs, tsk);
 		dump_instr(KERN_EMERG, regs);
 	}
+#ifdef CONFIG_EXCEPTION_MONITOR
+	em_show(regs);
+#endif
 
 	return ret;
 }
 
-static DEFINE_SPINLOCK(die_lock);
+static DEFINE_RAW_SPINLOCK(die_lock);
 
 /*
  * This function is protected against re-entrancy.
@@ -265,9 +281,13 @@ void die(const char *str, struct pt_regs *regs, int err)
 	struct thread_info *thread = current_thread_info();
 	int ret;
 
+#ifdef CONFIG_EXCEPTION_MONITOR
+	watchdog_touch_exception();
+#endif
+
 	oops_enter();
 
-	spin_lock_irq(&die_lock);
+	raw_spin_lock_irq(&die_lock);
 	console_verbose();
 	bust_spinlocks(1);
 	ret = __die(str, err, thread, regs);
@@ -277,7 +297,7 @@ void die(const char *str, struct pt_regs *regs, int err)
 
 	bust_spinlocks(0);
 	add_taint(TAINT_DIE);
-	spin_unlock_irq(&die_lock);
+	raw_spin_unlock_irq(&die_lock);
 	oops_exit();
 
 	if (in_interrupt())
@@ -291,35 +311,57 @@ void die(const char *str, struct pt_regs *regs, int err)
 void arm_notify_die(const char *str, struct pt_regs *regs,
 		struct siginfo *info, unsigned long err, unsigned long trap)
 {
+
+#ifdef CONFIG_PREEMPT_RT_FULL
+	int enable_irq = 0;
+#endif
 	if (user_mode(regs)) {
 		current->thread.error_code = err;
 		current->thread.trap_no = trap;
 
+		trace_trap_entry(regs, current->thread.trap_no);
+
+#ifdef CONFIG_PREEMPT_RT_FULL
+	/*
+	 * If the regs are user mode then this check should not be
+	 * actually necessary, But lets just be paranoid here.
+	 */
+	if (irqs_disabled() && interrupts_enabled(regs)){
+		local_irq_enable();
+		enable_irq = 1;
+	}
+#endif
 		force_sig_info(info->si_signo, info, current);
+#ifdef CONFIG_PREEMPT_RT_FULL
+	if (enable_irq)
+		local_irq_disable();
+#endif
+
+		trace_trap_exit();
 	} else {
 		die(str, regs, err);
 	}
 }
 
 static LIST_HEAD(undef_hook);
-static DEFINE_SPINLOCK(undef_lock);
+static DEFINE_RAW_SPINLOCK(undef_lock);
 
 void register_undef_hook(struct undef_hook *hook)
 {
 	unsigned long flags;
 
-	spin_lock_irqsave(&undef_lock, flags);
+	raw_spin_lock_irqsave(&undef_lock, flags);
 	list_add(&hook->node, &undef_hook);
-	spin_unlock_irqrestore(&undef_lock, flags);
+	raw_spin_unlock_irqrestore(&undef_lock, flags);
 }
 
 void unregister_undef_hook(struct undef_hook *hook)
 {
 	unsigned long flags;
 
-	spin_lock_irqsave(&undef_lock, flags);
+	raw_spin_lock_irqsave(&undef_lock, flags);
 	list_del(&hook->node);
-	spin_unlock_irqrestore(&undef_lock, flags);
+	raw_spin_unlock_irqrestore(&undef_lock, flags);
 }
 
 static int call_undef_hook(struct pt_regs *regs, unsigned int instr)
@@ -328,36 +370,47 @@ static int call_undef_hook(struct pt_regs *regs, unsigned int instr)
 	unsigned long flags;
 	int (*fn)(struct pt_regs *regs, unsigned int instr) = NULL;
 
-	spin_lock_irqsave(&undef_lock, flags);
+	raw_spin_lock_irqsave(&undef_lock, flags);
 	list_for_each_entry(hook, &undef_hook, node)
 		if ((instr & hook->instr_mask) == hook->instr_val &&
 		    (regs->ARM_cpsr & hook->cpsr_mask) == hook->cpsr_val)
 			fn = hook->fn;
-	spin_unlock_irqrestore(&undef_lock, flags);
+	raw_spin_unlock_irqrestore(&undef_lock, flags);
 
 	return fn ? fn(regs, instr) : 1;
 }
 
+#ifdef CONFIG_KPROBES
+asmlinkage void __kprobes do_undefinstr(struct pt_regs *regs)
+#else
 asmlinkage void __exception do_undefinstr(struct pt_regs *regs)
+#endif
 {
-	unsigned int correction = thumb_mode(regs) ? 2 : 4;
 	unsigned int instr;
 	siginfo_t info;
 	void __user *pc;
 
-	/*
-	 * According to the ARM ARM, PC is 2 or 4 bytes ahead,
-	 * depending whether we're in Thumb mode or not.
-	 * Correct this offset.
-	 */
-	regs->ARM_pc -= correction;
-
 	pc = (void __user *)instruction_pointer(regs);
 
 	if (processor_mode(regs) == SVC_MODE) {
-		instr = *(u32 *) pc;
+#ifdef CONFIG_THUMB2_KERNEL
+		if (thumb_mode(regs)) {
+			instr = ((u16 *)pc)[0];
+			if (is_wide_instruction(instr)) {
+				instr <<= 16;
+				instr |= ((u16 *)pc)[1];
+			}
+		} else
+#endif
+			instr = *(u32 *) pc;
 	} else if (thumb_mode(regs)) {
 		get_user(instr, (u16 __user *)pc);
+		if (is_wide_instruction(instr)) {
+			unsigned int instr2;
+			get_user(instr2, (u16 __user *)pc+1);
+			instr <<= 16;
+			instr |= instr2;
+		}
 	} else {
 		get_user(instr, (u32 __user *)pc);
 	}
@@ -451,7 +504,9 @@ do_cache_op(unsigned long start, unsigned long end, int flags)
 		if (end > vma->vm_end)
 			end = vma->vm_end;
 
-		flush_cache_user_range(vma, start, end);
+		up_read(&mm->mmap_sem);
+		flush_cache_user_range(start, end);
+		return;
 	}
 	up_read(&mm->mmap_sem);
 }
@@ -700,6 +755,7 @@ void __attribute__((noreturn)) __bug(const char *file, int line)
 	for (;;);
 }
 EXPORT_SYMBOL(__bug);
+EXPORT_SYMBOL(__bug_noarg);
 
 void __readwrite_bug(const char *fn)
 {
@@ -788,6 +844,13 @@ void __init early_trap_init(void)
 	       sigreturn_codes, sizeof(sigreturn_codes));
 	memcpy((void *)(vectors + KERN_RESTART_CODE - CONFIG_VECTORS_BASE),
 	       syscall_restart_code, sizeof(syscall_restart_code));
+
+#ifdef CONFIG_MACH_HAS_TRAP_INIT
+	{
+		extern void mach_trap_init(unsigned long);
+		mach_trap_init(vectors);
+	}
+#endif
 
 	flush_icache_range(vectors, vectors + PAGE_SIZE);
 	modify_domain(DOMAIN_USER, DOMAIN_CLIENT);

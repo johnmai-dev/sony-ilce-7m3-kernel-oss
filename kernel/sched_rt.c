@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Real-Time Scheduling Class (mapped to the SCHED_FIFO and SCHED_RR
  * policies)
@@ -51,10 +52,15 @@ static inline struct rt_rq *rt_rq_of_se(struct sched_rt_entity *rt_se)
 
 #ifdef CONFIG_SMP
 
+#define OVERLOAD CONFIG_SNSC_RT_OVERLOAD
+
 static inline int rt_overloaded(struct rq *rq)
 {
 	return atomic_read(&rq->rd->rto_count);
 }
+#endif
+
+#if defined(CONFIG_SMP) && !defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ)
 
 static inline void rt_set_overload(struct rq *rq)
 {
@@ -85,7 +91,11 @@ static inline void rt_clear_overload(struct rq *rq)
 
 static void update_rt_migration(struct rt_rq *rt_rq)
 {
-	if (rt_rq->rt_nr_migratory && rt_rq->rt_nr_total > 1) {
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+	if (rt_rq->rt_nr_migratory && (rt_rq->rt_nr_running_hipri >= OVERLOAD)) {
+#else
+	if (rt_rq->rt_nr_migratory && (rt_rq->rt_nr_running >= OVERLOAD)) {
+#endif
 		if (!rt_rq->overloaded) {
 			rt_set_overload(rq_of_rt_rq(rt_rq));
 			rt_rq->overloaded = 1;
@@ -141,7 +151,12 @@ static inline int has_pushable_tasks(struct rq *rq)
 	return !plist_head_empty(&rq->rt.pushable_tasks);
 }
 
-#else
+#else /* CONFIG_SMP && !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+static inline void rt_set_overload(struct rq *rq) {}
+
+static inline void rt_clear_overload(struct rq *rq) {}
+
 
 static inline void enqueue_pushable_task(struct rq *rq, struct task_struct *p)
 {
@@ -161,7 +176,11 @@ void dec_rt_migration(struct sched_rt_entity *rt_se, struct rt_rq *rt_rq)
 {
 }
 
-#endif /* CONFIG_SMP */
+static inline int has_pushable_tasks(struct rq *rq)
+{
+	return 0;
+}
+#endif /* CONFIG_SMP && !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 static inline int on_rt_rq(struct sched_rt_entity *rt_se)
 {
@@ -536,6 +555,9 @@ static int balance_runtime(struct rt_rq *rt_rq)
 {
 	int more = 0;
 
+	if (!sched_feat(RT_RUNTIME_SHARE))
+		return more;
+
 	if (rt_rq->rt_time > rt_rq->rt_runtime) {
 		raw_spin_unlock(&rt_rq->rt_runtime_lock);
 		more = do_balance_runtime(rt_rq);
@@ -553,11 +575,8 @@ static inline int balance_runtime(struct rt_rq *rt_rq)
 
 static int do_sched_rt_period_timer(struct rt_bandwidth *rt_b, int overrun)
 {
-	int i, idle = 1;
+	int i, idle = 1, throttled = 0;
 	const struct cpumask *span;
-
-	if (!rt_bandwidth_enabled() || rt_b->rt_runtime == RUNTIME_INF)
-		return 1;
 
 	span = sched_rt_period_mask();
 	for_each_cpu(i, span) {
@@ -593,11 +612,16 @@ static int do_sched_rt_period_timer(struct rt_bandwidth *rt_b, int overrun)
 			if (!rt_rq_throttled(rt_rq))
 				enqueue = 1;
 		}
+		if (rt_rq->rt_throttled)
+			throttled = 1;
 
 		if (enqueue)
 			sched_rt_rq_enqueue(rt_rq);
 		raw_spin_unlock(&rq->lock);
 	}
+
+	if (!throttled && (!rt_bandwidth_enabled() || rt_b->rt_runtime == RUNTIME_INF))
+		return 1;
 
 	return idle;
 }
@@ -613,6 +637,8 @@ static inline int rt_se_prio(struct sched_rt_entity *rt_se)
 
 	return rt_task_of(rt_se)->prio;
 }
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 static int sched_rt_runtime_exceeded(struct rt_rq *rt_rq)
 {
@@ -630,7 +656,24 @@ static int sched_rt_runtime_exceeded(struct rt_rq *rt_rq)
 		return 0;
 
 	if (rt_rq->rt_time > runtime) {
-		rt_rq->rt_throttled = 1;
+		struct rt_bandwidth *rt_b = sched_rt_bandwidth(rt_rq);
+
+		/*
+		 * Don't actually throttle groups that have no runtime assigned
+		 * but accrue some time due to boosting.
+		 */
+		if (likely(rt_b->rt_runtime)) {
+			rt_rq->rt_throttled = 1;
+			printk_once(KERN_WARNING "sched: RT throttling activated\n");
+		} else {
+			/*
+			 * In case we did anyway, make it go away,
+			 * replenishment is a joke, since it will replenish us
+			 * with exactly 0 ns.
+			 */
+			rt_rq->rt_time = 0;
+		}
+
 		if (rt_rq_throttled(rt_rq)) {
 			sched_rt_rq_dequeue(rt_rq);
 			return 1;
@@ -639,6 +682,21 @@ static int sched_rt_runtime_exceeded(struct rt_rq *rt_rq)
 
 	return 0;
 }
+
+#else /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+static inline int sched_rt_runtime_exceeded(struct rt_rq *rt_rq)
+{
+	/*
+	 * def_rt_bandwidth->rt_period_timer is not active, so there is no
+	 * way for rt_rq->rt_throttled to get reset to 0 once it has been
+	 * set to 1.  So never return 1 here.
+	 */
+
+	return 0;
+}
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 /*
  * Update the current task's runtime statistics. Skip current tasks that
@@ -658,7 +716,8 @@ static void update_curr_rt(struct rq *rq)
 	if (unlikely((s64)delta_exec < 0))
 		delta_exec = 0;
 
-	schedstat_set(curr->se.statistics.exec_max, max(curr->se.statistics.exec_max, delta_exec));
+	schedstat_set(curr->se.statistics.exec_max,
+		      max(curr->se.statistics.exec_max, delta_exec));
 
 	curr->se.sum_exec_runtime += delta_exec;
 	account_group_exec_runtime(curr, delta_exec);
@@ -684,6 +743,7 @@ static void update_curr_rt(struct rq *rq)
 	}
 }
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 #if defined CONFIG_SMP
 
 static struct task_struct *pick_next_highest_task_rt(struct rq *rq, int cpu);
@@ -836,6 +896,15 @@ void inc_rt_tasks(struct sched_rt_entity *rt_se, struct rt_rq *rt_rq)
 
 	WARN_ON(!rt_prio(prio));
 	rt_rq->rt_nr_running++;
+ 	/*
+ 	 * rt_nr_running_hipri does not take priority boosting into account,
+ 	 * which means no need to complicate the priority boosting code, at
+ 	 * the cost of rt_nr_running_hipri being slightly less accurate.
+ 	 */
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+ 	if (prio > MID_USER_RT_PRIO)
+ 		rt_rq->rt_nr_running_hipri++;
+#endif
 
 	inc_rt_prio(rt_rq, prio);
 	inc_rt_migration(rt_se, rt_rq);
@@ -848,11 +917,33 @@ void dec_rt_tasks(struct sched_rt_entity *rt_se, struct rt_rq *rt_rq)
 	WARN_ON(!rt_prio(rt_se_prio(rt_se)));
 	WARN_ON(!rt_rq->rt_nr_running);
 	rt_rq->rt_nr_running--;
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+	if (rt_se_prio(rt_se) > MID_USER_RT_PRIO)
+		rt_rq->rt_nr_running_hipri--;
+#endif
 
 	dec_rt_prio(rt_rq, rt_se_prio(rt_se));
 	dec_rt_migration(rt_se, rt_rq);
 	dec_rt_group(rt_se, rt_rq);
 }
+
+#else /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+static inline
+void inc_rt_tasks(struct sched_rt_entity *rt_se, struct rt_rq *rt_rq)
+{
+	rt_rq->rt_nr_running++;
+}
+
+static inline
+void dec_rt_tasks(struct sched_rt_entity *rt_se, struct rt_rq *rt_rq)
+{
+	WARN_ON(!rt_rq->rt_nr_running);
+	rt_rq->rt_nr_running--;
+}
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
 
 static void __enqueue_rt_entity(struct sched_rt_entity *rt_se, bool head)
 {
@@ -996,14 +1087,83 @@ static void yield_task_rt(struct rq *rq)
 }
 
 #ifdef CONFIG_SMP
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
+#define rt_load(cpu) cpu_rq(cpu)->rt.rt_nr_running
+static int
+select_task_rq_rt(struct task_struct *p, int sd_flag, int flags)
+{
+	int cpu;
+	int new_cpu = task_cpu(p);
+	int this_load = rt_load(new_cpu);
+
+	/* don't do rt-load-balance for boosted task */
+	if (!task_has_rt_policy(p))
+		return new_cpu;
+
+	/* find the idlest cpu */
+	for_each_online_cpu(cpu) {
+		if (!cpu_isset(cpu, p->cpus_allowed))
+			continue;
+
+		if (rt_load(cpu) < this_load) {
+			new_cpu = cpu;
+			this_load = rt_load(cpu);
+		}
+	}
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu &&
+	    (!sched_trcomm || !strncmp(p->comm, sched_trcomm, strlen(sched_trcomm)))) {
+		ksprintf("srt:%s:%d:orig=%d:idlest=%d,load=%d\n", p->comm, p->pid, task_cpu(p), new_cpu, this_load);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
+	if (new_cpu == 1) {
+		pr_debug("%lld task %s:%d to cpu %d\n",
+			sched_clock(), p->comm, p->pid, new_cpu);
+		for_each_online_cpu(cpu) {
+			pr_debug("cpu %d, load %ld\n", cpu, rt_load(cpu));
+		}
+	}
+	return new_cpu;
+}
+
+#else /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
+
 static int find_lowest_rq(struct task_struct *task);
 
 static int
 select_task_rq_rt(struct task_struct *p, int sd_flag, int flags)
 {
 	struct task_struct *curr;
-	struct rq *rq;
+	struct rq *rq = task_rq(p);
 	int cpu;
+
+#ifdef CONFIG_SNSC_RT_NO_PUSH_IF_SLEEP
+       /*
+        * If current task on this CPU is about to sleep,
+        * next task should run on this CPU.
+        */
+       if (current->state != TASK_RUNNING) {
+               int cpu = smp_processor_id();
+               if (cpu_isset(cpu, p->cpus_allowed))
+                       return cpu;
+       }
+#endif
+       {
+               struct rt_rq *rt_rq;
+               rt_rq = &rq->rt;
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+               if (rt_rq->rt_nr_running_hipri < OVERLOAD) {
+#else
+               if (rt_rq->rt_nr_running < OVERLOAD) {
+#endif
+                       int cpu = task_cpu(p);
+                       if (cpu_isset(cpu, p->cpus_allowed))
+                               return cpu;
+               }
+       }
 
 	if (sd_flag != SD_BALANCE_WAKE)
 		return smp_processor_id();
@@ -1042,13 +1202,15 @@ select_task_rq_rt(struct task_struct *p, int sd_flag, int flags)
 	    (p->rt.nr_cpus_allowed > 1)) {
 		int target = find_lowest_rq(p);
 
-		if (target != -1)
+		if ((target != -1) && (cpu_rq(cpu)->rt.rt_nr_running < OVERLOAD))
 			cpu = target;
 	}
 	rcu_read_unlock();
 
 	return cpu;
 }
+
+#endif
 
 static void check_preempt_equal_prio(struct rq *rq, struct task_struct *p)
 {
@@ -1141,6 +1303,12 @@ static struct task_struct *_pick_next_task_rt(struct rq *rq)
 	p = rt_task_of(rt_se);
 	p->se.exec_start = rq->clock_task;
 
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (!rq->rt.rt_exec_start) {
+		rq->rt.rt_exec_start = rq->clock;
+	}
+#endif
+
 	return p;
 }
 
@@ -1174,6 +1342,14 @@ static void put_prev_task_rt(struct rq *rq, struct task_struct *p)
 	 */
 	if (on_rt_rq(&p->rt) && p->rt.nr_cpus_allowed > 1)
 		enqueue_pushable_task(rq, p);
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (rq->rt.rt_exec_start) {
+		unsigned long delta = rq->clock - rq->rt.rt_exec_start;
+		rq->rt.rt_exec_start = 0;
+		rq->rt.this_jiffy_runtime += delta;
+	}
+#endif
 }
 
 #ifdef CONFIG_SMP
@@ -1183,10 +1359,13 @@ static void put_prev_task_rt(struct rq *rq, struct task_struct *p)
 
 static void deactivate_task(struct rq *rq, struct task_struct *p, int sleep);
 
+#if defined(CONFIG_EJ_SS_PULL_RT_TASK) || \
+	!(defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ))
+
 static int pick_rt_task(struct rq *rq, struct task_struct *p, int cpu)
 {
 	if (!task_running(rq, p) &&
-	    (cpu < 0 || cpumask_test_cpu(cpu, &p->cpus_allowed)) &&
+	    (cpu < 0 || cpumask_test_cpu(cpu, tsk_cpus_allowed(p))) &&
 	    (p->rt.nr_cpus_allowed > 1))
 		return 1;
 	return 0;
@@ -1229,6 +1408,10 @@ next_idx:
 
 	return next;
 }
+#endif /* CONFIG_EJ_SS_PULL_RT_TASK || !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+#if !defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ) || \
+	!defined(CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC)
 
 static DEFINE_PER_CPU(cpumask_var_t, local_cpu_mask);
 
@@ -1305,6 +1488,10 @@ static int find_lowest_rq(struct task_struct *task)
 		return cpu;
 	return -1;
 }
+#endif /* !defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ) ||
+			!defined(CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC) */
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 /* Will lock the rq it finds */
 static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
@@ -1331,7 +1518,7 @@ static struct rq *find_lock_lowest_rq(struct task_struct *task, struct rq *rq)
 			 */
 			if (unlikely(task_rq(task) != rq ||
 				     !cpumask_test_cpu(lowest_rq->cpu,
-						       &task->cpus_allowed) ||
+						       tsk_cpus_allowed(task)) ||
 				     task_running(rq, task) ||
 				     !task->on_rq)) {
 
@@ -1450,7 +1637,14 @@ retry:
 		goto retry;
 	}
 
+	if (lowest_rq->rt.rt_nr_running >= rq->rt.rt_nr_running) {
+		raw_spin_unlock(&lowest_rq->lock);
+		put_task_struct(next_task);
+		return 0;
+	}
+
 	deactivate_task(rq, next_task, 0);
+	mt_push_rt_task(next_task, lowest_rq->cpu);
 	set_task_cpu(next_task, lowest_rq->cpu);
 	activate_task(lowest_rq, next_task, 0);
 
@@ -1507,7 +1701,11 @@ static int pull_rt_task(struct rq *this_rq)
 		/*
 		 * Are there still pullable RT tasks?
 		 */
-		if (src_rq->rt.rt_nr_running <= 1)
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+		if (src_rq->rt.rt_nr_running_hipri < OVERLOAD)
+#else
+ 		if (src_rq->rt.rt_nr_running < OVERLOAD)
+#endif
 			goto skip;
 
 		p = pick_next_highest_task_rt(src_rq, this_cpu);
@@ -1534,6 +1732,7 @@ static int pull_rt_task(struct rq *this_rq)
 			ret = 1;
 
 			deactivate_task(src_rq, p, 0);
+			mt_pull_rt_task(p, this_cpu);
 			set_task_cpu(p, this_cpu);
 			activate_task(this_rq, p, 0);
 			/*
@@ -1549,13 +1748,9 @@ skip:
 
 	return ret;
 }
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ*/
 
-static void pre_schedule_rt(struct rq *rq, struct task_struct *prev)
-{
-	/* Try to pull RT tasks here if we lower this rq's prio */
-	if (unlikely(rt_task(prev)) && rq->rt.highest_prio.curr > prev->prio)
-		pull_rt_task(rq);
-}
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 static void post_schedule_rt(struct rq *rq)
 {
@@ -1577,13 +1772,111 @@ static void task_woken_rt(struct rq *rq, struct task_struct *p)
 	     rq->curr->prio <= p->prio))
 		push_rt_tasks(rq);
 }
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+#ifdef CONFIG_EJ_SS_PULL_RT_TASK
+
+static int idle_cpu_pull_rt_task(struct rq *this_rq)
+{
+	int this_cpu = this_rq->cpu, ret = 0, cpu;
+	struct task_struct *p;
+	struct rq *src_rq;
+
+	for_each_online_cpu(cpu) {
+		if (this_cpu == cpu)
+			continue;
+
+		src_rq = cpu_rq(cpu);
+
+		/*
+		 * Avoid double_lock_balance as much as possible
+		 */
+		if (src_rq->rt.rt_nr_running <= 1)
+			continue;
+
+		/*
+		 * We can potentially drop this_rq's lock in
+		 * double_lock_balance, and another CPU could
+		 * alter this_rq
+		 */
+		double_lock_balance(this_rq, src_rq);
+
+		/*
+		 * Are there still pullable RT tasks?
+		 */
+		if (src_rq->rt.rt_nr_running <= 1)
+			goto skip;
+
+		p = pick_next_highest_task_rt(src_rq, this_cpu);
+
+		/*
+		 * Do we have an RT task that preempts
+		 * the to-be-scheduled task?
+		 */
+		if (p) {
+			WARN_ON(p == src_rq->curr);
+			WARN_ON(!p->on_rq);
+
+			/*
+			 * There's a chance that p is higher in priority
+			 * than what's currently running on its cpu.
+			 * This is just that p is wakeing up and hasn't
+			 * had a chance to schedule. We only pull
+			 * p if it is lower in priority than the
+			 * current task on the run queue
+			 */
+			if (p->prio < src_rq->curr->prio)
+				goto skip;
+
+			ret = 1;
+
+			deactivate_task(src_rq, p, 0);
+			mt_pull_rt_task(p, this_cpu);
+			set_task_cpu(p, this_cpu);
+			activate_task(this_rq, p, 0);
+			/*
+			 * We continue with the search, just in
+			 * case there's an even higher prio task
+			 * in another runqueue. (low likelihood
+			 * but possible)
+			 */
+		}
+skip:
+		double_unlock_balance(this_rq, src_rq);
+	}
+
+	return ret;
+}
+
+static void pre_schedule_rt(struct rq *rq, struct task_struct *prev)
+{
+	/* Try to pull RT tasks here if we are the last RT task */
+	if (!rq->rt.rt_nr_running)
+		idle_cpu_pull_rt_task(rq);
+}
+
+
+#elif !defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ)
+
+static void pre_schedule_rt(struct rq *rq, struct task_struct *prev)
+{
+	/* Try to pull RT tasks here if we lower this rq's prio */
+	if (unlikely(rt_task(prev)) && rq->rt.highest_prio.curr > prev->prio)
+		pull_rt_task(rq);
+}
+
+#endif /* CONFIG_EJ_SS_PULL_RT_TASK */
 
 static void set_cpus_allowed_rt(struct task_struct *p,
 				const struct cpumask *new_mask)
 {
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 	int weight = cpumask_weight(new_mask);
+#endif
 
 	BUG_ON(!rt_task(p));
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 	/*
 	 * Update the migration status of the RQ if we have an RT task
@@ -1620,9 +1913,11 @@ static void set_cpus_allowed_rt(struct task_struct *p,
 		update_rt_migration(&rq->rt);
 	}
 
-	cpumask_copy(&p->cpus_allowed, new_mask);
-	p->rt.nr_cpus_allowed = weight;
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
 }
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 /* Assumes rq->lock is held */
 static void rq_online_rt(struct rq *rq)
@@ -1659,7 +1954,11 @@ static void switched_from_rt(struct rq *rq, struct task_struct *p)
 	 * we may need to handle the pulling of RT tasks
 	 * now.
 	 */
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+	if (p->on_rq && !rq->rt.rt_nr_running_hipri)
+#else
 	if (p->on_rq && !rq->rt.rt_nr_running)
+#endif
 		pull_rt_task(rq);
 }
 
@@ -1671,6 +1970,23 @@ static inline void init_sched_rt_class(void)
 		zalloc_cpumask_var_node(&per_cpu(local_cpu_mask, i),
 					GFP_KERNEL, cpu_to_node(i));
 }
+
+#else /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+static inline void rq_online_rt(struct rq *rq)
+{
+	__enable_runtime(rq);
+}
+
+static inline void rq_offline_rt(struct rq *rq)
+{
+	__disable_runtime(rq);
+}
+
+static inline void init_sched_rt_class(void) {}
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
 #endif /* CONFIG_SMP */
 
 /*
@@ -1691,10 +2007,12 @@ static void switched_to_rt(struct rq *rq, struct task_struct *p)
 	 */
 	if (p->on_rq && rq->curr != p) {
 #ifdef CONFIG_SMP
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 		if (rq->rt.overloaded && push_rt_task(rq) &&
 		    /* Don't resched if we changed runqueues */
 		    rq != task_rq(p))
 			check_resched = 0;
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 #endif /* CONFIG_SMP */
 		if (check_resched && p->prio < rq->curr->prio)
 			resched_task(rq->curr);
@@ -1712,6 +2030,7 @@ prio_changed_rt(struct rq *rq, struct task_struct *p, int oldprio)
 		return;
 
 	if (rq->curr == p) {
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 #ifdef CONFIG_SMP
 		/*
 		 * If our priority decreases while running, we
@@ -1732,6 +2051,15 @@ prio_changed_rt(struct rq *rq, struct task_struct *p, int oldprio)
 		if (oldprio < p->prio)
 			resched_task(p);
 #endif /* CONFIG_SMP */
+
+#else /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
+		/* Simply resched on drop of prio */
+		if (oldprio < p->prio)
+			resched_task(p);
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
+
 	} else {
 		/*
 		 * This task is not running, but if it is
@@ -1827,10 +2155,15 @@ static const struct sched_class rt_sched_class = {
 	.set_cpus_allowed       = set_cpus_allowed_rt,
 	.rq_online              = rq_online_rt,
 	.rq_offline             = rq_offline_rt,
+#if defined(CONFIG_EJ_SS_PULL_RT_TASK) || \
+	!(defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ))
 	.pre_schedule		= pre_schedule_rt,
+#endif
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 	.post_schedule		= post_schedule_rt,
 	.task_woken		= task_woken_rt,
 	.switched_from		= switched_from_rt,
+#endif /*!CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 #endif
 
 	.set_curr_task          = set_curr_task_rt,

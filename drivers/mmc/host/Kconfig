@@ -526,6 +526,19 @@ config MMC_SH_MMCIF
 
 	  This driver supports MMCIF in sh7724/sh7757/sh7372.
 
+config MMC_EMXX_SDIO
+	bool "EMMA Mobile SDIO Interface support"
+	depends on ARCH_EMXX
+
+config MMC_EMXX_SDIO_IDLE_SUSPEND_WORKAROUND
+	bool "Workaround for unexpected powerdown of eMMC at SDIO idle suspend"
+	default n
+	depends on MMC_EMXX_SDIO
+
+config MMC_EMXX_SDC
+	tristate "EMMA Mobile SD card Interface support"
+	depends on ARCH_EMXX
+
 config MMC_JZ4740
 	tristate "JZ4740 SD/Multimedia Card Interface support"
 	depends on MACH_JZ4740

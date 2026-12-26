@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/processor.h
  *
@@ -95,7 +96,8 @@ unsigned long get_wchan(struct task_struct *p);
 extern int kernel_thread(int (*fn)(void *), void *arg, unsigned long flags);
 
 #define task_pt_regs(p) \
-	((struct pt_regs *)(THREAD_START_SP + task_stack_page(p)) - 1)
+	((struct pt_regs *)(calc_start_sp(task_thread_info(p)) + \
+		task_stack_page(p)) - 1)
 
 #define KSTK_EIP(tsk)	task_pt_regs(tsk)->ARM_pc
 #define KSTK_ESP(tsk)	task_pt_regs(tsk)->ARM_sp

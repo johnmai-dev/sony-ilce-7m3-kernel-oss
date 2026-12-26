@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * SLOB Allocator: Simple List Of Blocks
  *
@@ -176,6 +177,9 @@ static inline void clear_slob_page_free(struct slob_page *sp)
 #define SLOB_UNIT sizeof(slob_t)
 #define SLOB_UNITS(size) (((size) + SLOB_UNIT - 1)/SLOB_UNIT)
 #define SLOB_ALIGN L1_CACHE_BYTES
+#define SLOB_ACCT(size) ALIGN(size, SLOB_UNIT)
+#define SLOB_ACCT_S(obj) SLOB_ACCT(sizeof(obj))
+#define PAGE_ACCT(order) (PAGE_SIZE<<order)
 
 /*
  * struct slob_rcu is inserted at the tail of allocated slob blocks, which
@@ -186,6 +190,17 @@ struct slob_rcu {
 	struct rcu_head head;
 	int size;
 };
+
+#ifdef CONFIG_DEBUG_SLOB_ACCOUNT
+ int slob_total, slob_req;
+
+static void slob_acct(int real, int req) {
+	slob_total += real;
+	slob_req += req;
+}
+#else
+#define slob_acct(a, b)
+#endif
 
 /*
  * slob_lock protects all slob allocator structures.
@@ -360,6 +375,9 @@ static void *slob_alloc(size_t size, gfp_t gfp, int align, int node)
 		if (prev != slob_list->prev &&
 				slob_list->next != prev->next)
 			list_move_tail(slob_list, prev->next);
+
+		slob_acct(0, SLOB_UNITS(size) * SLOB_UNIT);
+
 		break;
 	}
 	spin_unlock_irqrestore(&slob_lock, flags);
@@ -380,6 +398,9 @@ static void *slob_alloc(size_t size, gfp_t gfp, int align, int node)
 		set_slob_page_free(sp, slob_list);
 		b = slob_page_alloc(sp, size, align);
 		BUG_ON(!b);
+
+		slob_acct(0, SLOB_UNITS(size) * SLOB_UNIT);
+
 		spin_unlock_irqrestore(&slob_lock, flags);
 	}
 	if (unlikely((gfp & __GFP_ZERO) && b))
@@ -406,7 +427,7 @@ static void slob_free(void *block, int size)
 	units = SLOB_UNITS(size);
 
 	spin_lock_irqsave(&slob_lock, flags);
-
+	slob_acct(0, b->units * -SLOB_UNIT);
 	if (sp->units + units == SLOB_UNITS(PAGE_SIZE)) {
 		/* Go directly to page allocator. Do not pass slob allocator */
 		if (slob_page_free(sp))
@@ -489,6 +510,8 @@ void *__kmalloc_node(size_t size, gfp_t gfp, int node)
 			return ZERO_SIZE_PTR;
 
 		m = slob_alloc(size + align, gfp, align, node);
+ 		cache_alloc_account(__builtin_return_address(0), m,
+                                SLOB_ACCT(size + SLOB_UNIT), size);
 
 		if (!m)
 			return NULL;
@@ -532,9 +555,13 @@ void kfree(const void *block)
 	if (is_slob_page(sp)) {
 		int align = max(ARCH_KMALLOC_MINALIGN, ARCH_SLAB_MINALIGN);
 		unsigned int *m = (unsigned int *)(block - align);
+		cache_free_account(block, PAGE_ACCT(align) +
+				SLOB_ACCT_S(*m+align));
 		slob_free(m, *m + align);
-	} else
+	} else {
+		cache_free_account((slob_t *)block-1, ksize(block));
 		put_page(&sp->page);
+	}
 }
 EXPORT_SYMBOL(kfree);
 
@@ -572,6 +599,9 @@ struct kmem_cache *kmem_cache_create(const char *name, size_t size,
 	c = slob_alloc(sizeof(struct kmem_cache),
 		GFP_KERNEL, ARCH_KMALLOC_MINALIGN, -1);
 
+	cache_alloc_account(__builtin_return_address(0), c,
+		SLOB_ACCT_S(kmem_cache_t), sizeof(kmem_cache_t));
+
 	if (c) {
 		c->name = name;
 		c->size = size;
@@ -601,6 +631,7 @@ void kmem_cache_destroy(struct kmem_cache *c)
 	if (c->flags & SLAB_DESTROY_BY_RCU)
 		rcu_barrier();
 	slob_free(c, sizeof(struct kmem_cache));
+	cache_free_account(c, (int) SLOT_ACCT_S(kmem_cache_t));
 }
 EXPORT_SYMBOL(kmem_cache_destroy);
 
@@ -610,11 +641,17 @@ void *kmem_cache_alloc_node(struct kmem_cache *c, gfp_t flags, int node)
 
 	if (c->size < PAGE_SIZE) {
 		b = slob_alloc(c->size, flags, c->align, node);
+		cache_alloc_account(__builtin_return_address(0), b,
+				SLOB_ACCT(c->size), c->size);
+
 		trace_kmem_cache_alloc_node(_RET_IP_, b, c->size,
 					    SLOB_UNITS(c->size) * SLOB_UNIT,
 					    flags, node);
 	} else {
 		b = slob_new_pages(flags, get_order(c->size), node);
+ 		cache_alloc_account(__builtin_return_address(0), b,
+ 			PAGE_ACCT(get_order(c->size)), c->size);
+
 		trace_kmem_cache_alloc_node(_RET_IP_, b, c->size,
 					    PAGE_SIZE << get_order(c->size),
 					    flags, node);
@@ -630,10 +667,13 @@ EXPORT_SYMBOL(kmem_cache_alloc_node);
 
 static void __kmem_cache_free(void *b, int size)
 {
-	if (size < PAGE_SIZE)
+	if (size < PAGE_SIZE) {
 		slob_free(b, size);
-	else
+  		cache_free_account(b, SLOB_ACCT(size));
+	} else {
 		slob_free_pages(b, get_order(size));
+  		cache_free_account(b, PAGE_ACCT(get_order(size)));
+  	}
 }
 
 static void kmem_rcu_free(struct rcu_head *head)

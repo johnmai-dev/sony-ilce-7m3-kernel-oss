@@ -1,3 +1,4 @@
+/* 2011-12-09: File changed by Sony Corporation */
 /*
  * OF helpers for the GPIO API
  *
@@ -20,6 +21,7 @@
 #include <linux/gpio.h>
 
 struct device_node;
+struct gpio_chip;
 
 /*
  * This is Linux-specific flags. By default controllers' and Linux' mapping

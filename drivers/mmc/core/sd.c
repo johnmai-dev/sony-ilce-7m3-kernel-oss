@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/mmc/core/sd.c
  *
@@ -306,6 +307,9 @@ static int mmc_read_switch(struct mmc_card *card)
 		goto out;
 	}
 
+	if (status[13] & UHS_SDR50_BUS_SPEED)
+		card->sw_caps.hs_max_dtr = 50000000;
+
 	if (card->scr.sda_spec3) {
 		card->sw_caps.sd3_bus_mode = status[13];
 
@@ -348,9 +352,6 @@ static int mmc_read_switch(struct mmc_card *card)
 		}
 
 		card->sw_caps.sd3_curr_limit = status[7];
-	} else {
-		if (status[13] & 0x02)
-			card->sw_caps.hs_max_dtr = 50000000;
 	}
 
 out:
@@ -865,6 +866,10 @@ static int mmc_sd_init_card(struct mmc_host *host, u32 ocr,
 
 	BUG_ON(!host);
 	WARN_ON(!host->claimed);
+#ifdef CONFIG_ARCH_EMXX
+	/* initialize select state */
+	host->select = 0xffffffff;
+#endif
 
 	err = mmc_sd_get_cid(host, ocr, cid, &rocr);
 	if (err)
@@ -961,8 +966,11 @@ static int mmc_sd_init_card(struct mmc_host *host, u32 ocr,
 			mmc_set_bus_width(host, MMC_BUS_WIDTH_4);
 		}
 	}
-
+#ifdef CONFIG_ARCH_EMXX
+	host->card[0] = card;
+#else
 	host->card = card;
+#endif
 	return 0;
 
 free_card:
@@ -978,10 +986,17 @@ free_card:
 static void mmc_sd_remove(struct mmc_host *host)
 {
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+
+	mmc_remove_card(host->card[0]);
+	host->card[0] = NULL;
+#else
 	BUG_ON(!host->card);
 
 	mmc_remove_card(host->card);
 	host->card = NULL;
+#endif
 }
 
 /*
@@ -992,14 +1007,22 @@ static void mmc_sd_detect(struct mmc_host *host)
 	int err;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
+#endif
 
 	mmc_claim_host(host);
 
 	/*
 	 * Just check if our card has been removed.
 	 */
+#ifdef CONFIG_ARCH_EMXX
+	err = mmc_send_status(host->card[0], NULL);
+#else
 	err = mmc_send_status(host->card, NULL);
+#endif
 
 	mmc_release_host(host);
 
@@ -1019,12 +1042,20 @@ static void mmc_sd_detect(struct mmc_host *host)
 static int mmc_sd_suspend(struct mmc_host *host)
 {
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
+#endif
 
 	mmc_claim_host(host);
 	if (!mmc_host_is_spi(host))
 		mmc_deselect_cards(host);
+#ifdef CONFIG_ARCH_EMXX
+	host->card[0]->state &= ~MMC_STATE_HIGHSPEED;
+#else
 	host->card->state &= ~MMC_STATE_HIGHSPEED;
+#endif
 	mmc_release_host(host);
 
 	return 0;
@@ -1041,10 +1072,18 @@ static int mmc_sd_resume(struct mmc_host *host)
 	int err;
 
 	BUG_ON(!host);
+#ifdef CONFIG_ARCH_EMXX
+	BUG_ON(!host->card[0]);
+#else
 	BUG_ON(!host->card);
+#endif
 
 	mmc_claim_host(host);
+#ifdef CONFIG_ARCH_EMXX
+	err = mmc_sd_init_card(host, host->ocr, host->card[0]);
+#else
 	err = mmc_sd_init_card(host, host->ocr, host->card);
+#endif
 	mmc_release_host(host);
 
 	return err;
@@ -1054,11 +1093,17 @@ static int mmc_sd_power_restore(struct mmc_host *host)
 {
 	int ret;
 
+#ifdef CONFIG_ARCH_EMXX
+	host->card[0]->state &= ~MMC_STATE_HIGHSPEED;
+	mmc_claim_host(host);
+	ret = mmc_sd_init_card(host, host->ocr, host->card[0]);
+	mmc_release_host(host);
+#else
 	host->card->state &= ~MMC_STATE_HIGHSPEED;
 	mmc_claim_host(host);
 	ret = mmc_sd_init_card(host, host->ocr, host->card);
 	mmc_release_host(host);
-
+#endif
 	return ret;
 }
 
@@ -1165,7 +1210,11 @@ int mmc_attach_sd(struct mmc_host *host)
 		goto err;
 
 	mmc_release_host(host);
+#ifdef CONFIG_ARCH_EMXX
+	err = mmc_add_card(host->card[0]);
+#else
 	err = mmc_add_card(host->card);
+#endif
 	mmc_claim_host(host);
 	if (err)
 		goto remove_card;
@@ -1174,8 +1223,13 @@ int mmc_attach_sd(struct mmc_host *host)
 
 remove_card:
 	mmc_release_host(host);
+#ifdef CONFIG_ARCH_EMXX
+	mmc_remove_card(host->card[0]);
+	host->card[0] = NULL;
+#else
 	mmc_remove_card(host->card);
 	host->card = NULL;
+#endif
 	mmc_claim_host(host);
 err:
 	mmc_detach_bus(host);

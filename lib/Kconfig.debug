@@ -21,6 +21,24 @@ config DEFAULT_MESSAGE_LOGLEVEL
 	  that are auditing their logs closely may want to set it to a lower
 	  priority.
 
+config PRINTK_SHORT_IRQ_DISABLE
+	bool "Do small writes to console for printk messages"
+	default n
+	depends on PRINTK
+	help
+	  Selecting this option will cause the kernel to write the
+	  contents of the printk buffer to the console in small (1-byte)
+	  increments, to result in shorter periods of disabled interrupts.
+
+	  With the default setting of 'n', the kernel sends the
+	  outstanding data in the printk buffer to the console driver
+	  all at once.  For some consoles (notably the serial console,
+	  which is commonly used in embedded products), this results
+	  in long interrupt-off periods.
+
+	  Users interested in good real-time scheduling should set this
+	  to 'y'.
+
 config ENABLE_WARN_DEPRECATED
 	bool "Enable __deprecated logic"
 	default y
@@ -151,7 +169,7 @@ config DEBUG_KERNEL
 
 config DEBUG_SHIRQ
 	bool "Debug shared IRQ handlers"
-	depends on DEBUG_KERNEL && GENERIC_HARDIRQS
+	depends on DEBUG_KERNEL && GENERIC_HARDIRQS && !PREEMPT_RT_BASE
 	help
 	  Enable this to generate a spurious interrupt as soon as a shared
 	  interrupt handler is registered, and just before one is deregistered.
@@ -161,6 +179,7 @@ config DEBUG_SHIRQ
 config LOCKUP_DETECTOR
 	bool "Detect Hard and Soft Lockups"
 	depends on DEBUG_KERNEL && !S390
+	default y
 	help
 	  Say Y here to enable the kernel to act as a watchdog to detect
 	  hard and soft lockups.
@@ -413,7 +432,7 @@ config SLUB_STATS
 
 config DEBUG_KMEMLEAK
 	bool "Kernel memory leak detector"
-	depends on DEBUG_KERNEL && EXPERIMENTAL && !MEMORY_HOTPLUG && \
+	depends on DEBUG_KERNEL && EXPERIMENTAL && (!MEMORY_HOTPLUG || SNSC_MEMPLUG) && \
 		(X86 || ARM || PPC || MIPS || S390 || SPARC64 || SUPERH || MICROBLAZE || TILE)
 
 	select DEBUG_FS
@@ -463,6 +482,14 @@ config DEBUG_KMEMLEAK_DEFAULT_OFF
 	  Say Y here to disable kmemleak by default. It can then be enabled
 	  on the command line via kmemleak=on.
 
+config DEBUG_SLAB_ACCOUNT
+	default n
+	bool "Enabled accounting of slab allocations"
+	depends on DEBUG_SLAB
+	help
+	  This option records slab cache activity and reports it via
+	  /proc/slabaccount.
+
 config DEBUG_PREEMPT
 	bool "Debug preemptible kernel"
 	depends on DEBUG_KERNEL && PREEMPT && TRACE_IRQFLAGS_SUPPORT
@@ -479,6 +506,13 @@ config DEBUG_RT_MUTEXES
 	help
 	 This allows rt mutex semantics violations and rt mutex related
 	 deadlocks (lockups) to be detected and reported automatically.
+
+config DEBUG_SLOB_ACCOUNT
+       default n
+       bool "Enabled accounting of slob allocations"
+       depends on SLOB
+       help
+	  Add kmalloc accounting to SLOB allocator
 
 config DEBUG_PI_LIST
 	bool
@@ -634,6 +668,15 @@ config LOCK_STAT
 	 CONFIG_LOCK_STAT defines "contended" and "acquired" lock events.
 	 (CONFIG_LOCKDEP defines "acquire" and "release" events.)
 
+config LOCK_STAT_HISTOGRAM
+	bool "Lock usage statistics histogram"
+	depends on LOCK_STAT
+	default n
+	help
+	 Report histogram data with lock usage statistics
+
+	 For more details, see Documentation/lockstat.txt
+
 config DEBUG_LOCKDEP
 	bool "Lock dependency engine debugging"
 	depends on DEBUG_KERNEL && LOCKDEP
@@ -678,6 +721,449 @@ config DEBUG_STACK_USAGE
 	  task has ever had available in the sysrq-T and sysrq-P debug output.
 
 	  This option will slow down process creation somewhat.
+
+config SNSC_RT_TRACE
+	bool "DEBUG TOOL: enable debug_*_rt_trace_*()"
+	default n
+	depends on !DEBUG_PREEMPT && !WAKEUP_TIMING && !EVENT_TRACE
+	help
+	  If you say Y, the debug_*_rt_trace_enter() and
+	  enable debug_*_rt_trace_exit() functionality is compiled into the
+	  kernel.  These are debug functions that a kernel developer might want
+	  to call to measure time intervals.  There are normally no callers of
+	  these functions in the kernel source.
+
+	  See Documentation/rt_trace_templates for snippets of code to use for
+	  declaring, initializing, and calling these functions.
+
+	  For histograms say Y to "latency timing DEBUG info" and
+	  "latency timing DEBUG info - histogram".
+
+	  WARNING: Enabling stack dumps may lead to an oops.  See the config
+	  option "Do not allow stack traces past an exception frame" for
+	  information on how to prevent the oops.
+
+	  The measurements are read from:
+
+	     /proc/rt_debug_1
+	     /proc/rt_debug_2
+	     /proc/rt_debug_3
+	     /proc/rt_debug_4
+	     /proc/rt_debug_5
+
+	  All of the measurements are enabled by a single file:
+
+	      echo 1 >/proc/sys/kernel/rt_debug_enable
+
+	  All of the measurements are disabled by a single file:
+
+	      echo 0 >/proc/sys/kernel/rt_debug_enable
+
+	  The measurements are reset by:
+
+	      echo 0 > /proc/rt_debug_1
+	      echo 0 > /proc/rt_debug_2
+	      echo 0 > /proc/rt_debug_3
+	      echo 0 > /proc/rt_debug_4
+	      echo 0 > /proc/rt_debug_5
+
+	  If unsure, say N.
+
+config SNSC_5_RT_TRACE_WITH_PMU
+	bool "DEBUG TOOL: debug_5_rt_trace_*() - PMU counter"
+	default n
+	depends on SNSC_RT_TRACE
+	depends on ARM
+	help
+	  Collect and report PMU data for debug_5_rt_trace_enter() and
+	  debug_5_rt_trace_exit() in /proc/rt_debug_5.
+
+	  See Documentation/rt_trace_lite for information on using this
+	  feature.
+
+config SNSC_5_RT_TRACE_WITH_PMU_HISTOGRAM
+	bool "DEBUG TOOL: debug_5_rt_trace_*() - PMU counter - histogram"
+	default y
+	depends on SNSC_5_RT_TRACE_WITH_PMU
+	help
+	  If you say Y, the debug_5_rt_trace_enter and debug_5_rt_trace_exit()
+	  PMU counter reports in /proc/rt_debug_5 will include histogram data.
+
+	  If you say N, the instrumentation overhead is reduced and less memory
+	  is used.
+
+config SNSC_5_RT_TRACE_PMU_TRACE
+	bool "DEBUG TOOL: debug_5_rt_trace_*() - PMU counter - trace"
+	default n
+	depends on SNSC_5_RT_TRACE_WITH_PMU
+	help
+	  If you say Y, the debug_5_rt_trace_enter and debug_5_rt_trace_exit()
+	  report in /proc/rt_debug_5 will include a trace of each event.
+
+	  If you say N, the instrumentation overhead is reduced and less memory
+	  is used.
+
+config SNSC_RT_TRACE_LOCK_STAT
+	bool "DEBUG TOOL: control LOCK_STAT with debug_1_rt_trace_*()"
+	default n
+	depends on SNSC_RT_TRACE && LOCK_STAT
+	help
+	  If you say Y, lock statistics (/proc/lock_stat) data collection will
+	  be enabled by debug_1_rt_trace_enter() and disabled by
+	  debug_1_rt_trace_exit().
+
+	  If unsure, say N.
+
+config SNSC_DEBUG_IRQ_DURATION
+	bool "DEBUG info - irq duration"
+	default n
+	depends on !DEBUG_PREEMPT && !WAKEUP_TIMING && !EVENT_TRACE
+	help
+	  If you say Y, the time spent in irq handlers is measured with
+	  microsecond accuracy.
+
+	  A summary of all irqs, including histogram data, can be read from:
+
+	     /proc/irqs_time
+
+	     (For histograms say Y to "latency timing DEBUG info" and
+	     "latency timing DEBUG info - histogram".)
+
+	  Per irq metrics can be read from:
+
+	     /proc/irq_stat
+
+	     (Histograms are not available in /proc/irq_stat.)
+
+	  The measurements are enabled by:
+
+	      echo 1 > /proc/sys/kernel/irqs_time
+
+	  The measurements are disabled by:
+
+	      echo 0 > /proc/sys/kernel/irqs_time
+
+	  The measurements are reset by:
+
+	      echo 0 > /proc/irqs_time
+	      echo 0 > /proc/irq_stat
+
+config SNSC_LITE_IRQSOFF
+	bool "LIGHT WEIGHT IRQ off latency timing"
+	default n
+	depends on !DEBUG_PREEMPT && !WAKEUP_TIMING && !EVENT_TRACE
+	help
+	  If you say Y, the time spent in irqs off, and irqs or preempt off
+	  sections is measured with microsecond accuracy.
+
+	  The irqs_preempt_off files will not exist if you do not also say Y to
+	  LIGHT WEIGHT preempt off latency timing.
+
+	  The measurements are read from:
+
+	     /proc/irqs_off
+	     /proc/irqs_preempt_off
+
+	  The measurements are enabled by:
+
+	      echo 1 > /proc/sys/kernel/irqs_off_enable
+	      echo 1 > /proc/sys/kernel/irqs_preempt_off_enable
+
+	  The measurements are disabled by:
+
+	      echo 0 > /proc/sys/kernel/irqs_off_enable
+	      echo 0 > /proc/sys/kernel/irqs_preempt_off_enable
+
+	  The measurements are reset by:
+
+	      echo 0 > /proc/irqs_off
+	      echo 0 > /proc/irqs_off_preempt
+
+	  More information about some of the path traversed during the maximum
+	  irqs-off section is available if option CRITICAL_IRQSOFF_TIMING is
+	  selected instead of this option, but at the cost of additional
+	  overhead.
+
+config SNSC_LITE_PREEMPTOFF
+	bool "LIGHT WEIGHT preempt off latency timing"
+	default n
+	depends on !DEBUG_PREEMPT && !WAKEUP_TIMING && !EVENT_TRACE
+	help
+	  If you say Y, the time spent in preempt off, and irqs or preempt off
+	  sections is measured with microsecond accuracy.
+
+	  The irqs_preempt_off files will not exist if you do not also say Y to
+	  LIGHT WEIGHT IRQ off latency timing.
+
+	  The measurements are read from:
+
+	     /proc/preempt_off
+	     /proc/irqs_preempt_off
+
+	  The measurements are enabled by:
+
+	      echo 1 > /proc/sys/kernel/preempt_off_enable
+	      echo 1 > /proc/sys/kernel/irqs_preempt_off_enable
+
+	  The measurements are disabled by:
+
+	      echo 0 > /proc/sys/kernel/preempt_off_enable
+	      echo 0 > /proc/sys/kernel/irqs_preempt_off_enable
+
+	  The measurements are reset by:
+
+	      echo 0 > /proc/irqs_preempt
+	      echo 0 > /proc/irqs_off_preempt
+
+	  More information about some of the path traversed during the maximum
+	  irqs-off section is available if option CRITICAL_IRQSOFF_TIMING is
+	  selected instead of this option, but at the cost of additional
+	  overhead.
+
+config SNSC_LITE_IRQSOFF_DEBUG
+	bool "latency timing DEBUG info"
+	default y
+	depends on SNSC_LITE_IRQSOFF || SNSC_LITE_PREEMPTOFF || SNSC_RT_TRACE || SNSC_DEBUG_IRQ_DURATION
+	help
+	  Measuring the overhead of irqs off, irqs or preempt off, and preempt
+	  off sections along with the information helpful to debug the causes
+	  of these latencies adds a large amount of overhead to the system,
+	  and greatly inflates the values of the metrics.
+
+	  If you say N, the reported values will be much closer to what is
+	  actually achieved with the instrumentation not enabled.
+
+	  If you say Y, useful information to characterize latencies and debug
+	  the cause of latencies is included in the reports:
+
+	      - histogram data for latencies (if you also say Y for "latency
+	        timing DEBUG info - histogram")
+
+	      - start and end program counters for each new maximum latency
+
+	      WARNING: logging program counters may lead to an oops.  See the
+	      config option "Do not allow stack traces past an exception frame"
+	      for information on how to prevent the oops.
+
+	  If you say Y, a stack dump via printk() can be generated at the
+	  point of enabling irqs, irqs/preempt, or preempt when a new maximum
+	  is achieved on the selected cpu, and the maxiumum is greater than a
+	  specified threshold.
+
+	  Only one cpu at a time can be selected for stack dumps.  To select
+	  cpu "CPU" (where CPU is an integer):
+
+	      echo CPU > /proc/sys/kernel/irqs_dump_cpu
+
+	  A stack dump for maximum > USEC (where "USEC" is an integer) is
+	  enabled by:
+
+	      echo USEC > /proc/sys/kernel/irqs_off_dump_threshold
+	      echo USEC > /proc/sys/kernel/irqs_preempt_off_dump_threshold
+	      echo USEC > /proc/sys/kernel/preempt_off_dump_threshold
+
+	  A stack dump is disabled by:
+
+	      echo 0 > /proc/sys/kernel/irqs_off_dump_threshold
+	      echo 0 > /proc/sys/kernel/irqs_preempt_off_dump_threshold
+	      echo 0 > /proc/sys/kernel/preempt_off_dump_threshold
+
+	  WARNING: Enabling stack dumps may lead to an oops.  See the config
+	  option "Do not allow stack traces past an exception frame" for
+	  information on how to prevent the oops.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_MAX
+	int "Max mark entries"
+	default 45
+	depends on SNSC_LITE_IRQSOFF_DEBUG
+	help
+	  Maximum number of recent mark entries to be displayed in proc FS.
+
+config SNSC_LITE_IRQSOFF_DEBUG_HISTOGRAM
+	bool "latency timing DEBUG info - histogram"
+	default y
+	depends on SNSC_LITE_IRQSOFF_DEBUG
+	help
+	  If you say Y, the latency reports and the irq duration reports will
+	  include histogram data.
+
+	  If you say N, the instrumentation overhead is reduced and less memory
+	  is used.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_DEEP_EIP_STACK
+	bool "latency timing DEBUG info - deeper call stack"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, choose the depth of
+	  the stack of callers is increased.  The instrumentation overhead
+	  will be increased.
+
+config SNSC_LITE_IRQSOFF_DEBUG_EIP_STACK_DEPTH_2
+	bool "latency timing DEBUG info - call stack depth 2"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG_MARK_DEEP_EIP_STACK
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, the depth of the
+	  stack of callers is increased to depth 2.  The instrumentation
+          overhead will be increased.
+
+config SNSC_LITE_IRQSOFF_DEBUG_EIP_STACK_DEPTH_3
+	bool "latency timing DEBUG info - call stack depth 3"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG_MARK_DEEP_EIP_STACK
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, the depth of the
+	  stack of callers is increased to depth 3.  The instrumentation
+          overhead will be increased.
+
+config SNSC_LITE_IRQSOFF_DEBUG_EIP_STACK_DEPTH_4
+	bool "latency timing DEBUG info - call stack depth 4"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG_MARK_DEEP_EIP_STACK
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, the depth of the
+	  stack of callers is increased to depth 4.  The instrumentation
+          overhead will be increased.
+
+config SNSC_LITE_IRQSOFF_DEBUG_EIP_STACK_DEPTH_5
+	bool "latency timing DEBUG info - call stack depth 5"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG_MARK_DEEP_EIP_STACK
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, the depth of the
+	  stack of callers is increased to depth 5.  The instrumentation
+          overhead will be increased.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_IRQ
+	bool "latency timing DEBUG info - MARKS - irq"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG && ARM
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, some additional trace
+	  points between the start and end will also be reported, along with
+	  time stamps.
+
+	  The trace points are related to IRQs, including IPIs and local timers.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_WITH_PMU
+	bool "latency timing DEBUG info - MARKS + PMU counter"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG_MARK_IRQ
+	depends on ARM
+	help
+	  The latency reports include values of PMU such as cycle count or
+          event monitor.
+
+          To setup event monitor:
+            If you want to set event like event0 is 0x01 and event1 is 0x08,
+
+	      echo 0108 > /proc/mark_with_pmu
+
+          To start:
+
+	      echo "start" > /proc/mark_with_pmu
+
+          To stop:
+
+	      echo "stop" > /proc/mark_with_pmu
+
+
+config SNSC_LITE_IRQSOFF_EXT_IRQ_NO_TRACE
+	bool "do not trace external irq handler wasted time"
+	default n
+	depends on SNSC_LITE_IRQSOFF
+	depends on !SNSC_DEBUG_IRQ_DURATION
+	help
+	  If you say Y, do not include the duration of external irq handler
+          working to irqs_off time.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_IRQ_DETAIL
+	bool "latency timing DEBUG info - MARKS - irq detail"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG && ARM
+	help
+	  If you say Y here, many additional trace points between the start
+	  and end will also be reported, along with time stamps.
+	  It may increase overhead of measurement tool.
+
+config SNSC_LITE_IRQSOFF_DEBUG_MARK_L2X0
+	bool "latency timing DEBUG info - MARKS - l2x0"
+	default n
+	depends on SNSC_LITE_IRQSOFF_DEBUG && ARM
+	help
+	  The latency reports may include start and end program counters for
+	  each new maximum latency.  If you say Y here, some additional trace
+	  points between the start and end will also be reported, along with
+	  time stamps.
+
+	  The trace points are related to cache-l2x0.
+
+config SNSC_LITE_MIGRATION_STAT
+	bool "LIGHT WEIGHT process migration statistics"
+	default n
+	depends on SMP && ARM
+	help
+	  If you say Y, process migration statistics are collected.  This
+	  facility imposes less overhead and uses less memory than
+	  'LIGHT WEIGHT process migration tracer', but provides much less
+	  information.  This facility is useful for longer duration data
+	  collections.
+
+	  If unsure, say N.
+
+	  See Documentation/migration_trace_lite for more information.
+
+config SNSC_LITE_MIGRATION_STAT_DATA_SIZE
+	int "Maximum collection duration in hours"
+	range 1 8760
+	default 1
+	depends on SNSC_LITE_MIGRATION_STAT
+	help
+	  Number of hours that a data collection with a period of 1 second
+	  will be able to run before the buffers are filled.  The value of
+	  period can be changed to a value other than 1 second through the
+	  migration_stat/period_msec debug fs file.
+
+	  See Documentation/migration_trace_lite for more information.
+
+config SNSC_LITE_MIGRATION_TRACE
+	bool "LIGHT WEIGHT process migration tracer"
+	default n
+	depends on SMP && ARM
+	help
+	  If you say Y, process migration is traced at a high level of
+	  detail.  Enabling this option is likely to use a large amount
+	  of memory.  This facility is not suitable for collecting data
+	  over long periods of time due to the large amount of memory that
+	  would be required.
+
+	  If unsure, say N.
+
+	  See Documentation/migration_trace_lite for more information.
+
+config SNSC_LITE_MIGRATION_TRACE_BUF_SIZE
+	int "Size of per-cpu migration tracer buffer"
+	range 1 1048576
+	default 1024
+	depends on SNSC_LITE_MIGRATION_TRACE
+	help
+	  Size of each per-cpu migration trace buffer, in units of 1024 bytes.
+	  Thus a value of 1024 means 1024 * 1024 bytes, which is 1 Mibyte
+	  per cpu.
+
+	  See Documentation/migration_trace_lite for more information.
+
+config DEBUG_STACK_USAGE_LOWWATER
+	int "initial low water"
+	default 200
+	depends on DEBUG_STACK_USAGE
 
 config DEBUG_KOBJECT
 	bool "kobject debugging"
@@ -1253,11 +1739,14 @@ config ASYNC_RAID6_TEST
 
 	  If unsure, say N.
 
+source "lib/Kconfig.debug_snsc"
 source "samples/Kconfig"
 
 source "lib/Kconfig.kgdb"
 
 source "lib/Kconfig.kmemcheck"
+
+source "KMC/Kconfig.kmc"
 
 config TEST_KSTRTOX
 	tristate "Test kstrto*() family of functions at runtime"

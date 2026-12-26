@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _IDE_H
 #define _IDE_H
 /*
@@ -196,6 +197,10 @@ static inline void ide_std_init_ports(struct ide_hw *hw,
 }
 
 #define MAX_HWIFS	10
+#if defined(CONFIG_IDE_HWIFS) && CONFIG_IDE_HWIFS > 0
+#undef MAX_HWIFS
+#define MAX_HWIFS CONFIG_IDE_HWIFS
+#endif
 
 /*
  * Now for the data we need to maintain per-drive:  ide_drive_t

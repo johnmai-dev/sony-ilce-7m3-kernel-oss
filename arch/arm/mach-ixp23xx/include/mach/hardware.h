@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * arch/arm/mach-ixp23xx/include/mach/hardware.h
  *
@@ -15,12 +16,8 @@
 #define __ASM_ARCH_HARDWARE_H
 
 /* PCI IO info */
-#define PCIBIOS_MIN_IO		0x00000000
-#define PCIBIOS_MIN_MEM		0xe0000000
 
 #include "ixp23xx.h"
-
-#define pcibios_assign_all_busses()	0
 
 /*
  * Platform helper functions

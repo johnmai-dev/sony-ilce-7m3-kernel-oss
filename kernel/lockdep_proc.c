@@ -1,3 +1,4 @@
+/* 2012-06-14: File changed by Sony Corporation */
 /*
  * kernel/lockdep_proc.c
  *
@@ -367,7 +368,11 @@ struct lock_stat_data {
 	struct lock_class_stats stats;
 };
 
+#define NAMELEN 38
 struct lock_stat_seq {
+	int cpu;
+	int namelen;
+	char name[NAMELEN + 1];
 	struct lock_stat_data *iter_end;
 	struct lock_stat_data stats[MAX_LOCKDEP_KEYS];
 };
@@ -407,33 +412,115 @@ static void snprint_time(char *buf, size_t bufsiz, s64 nr)
 	snprintf(buf, bufsiz, "%lld.%02d", (long long)div, (int)rem/10);
 }
 
-static void seq_time(struct seq_file *m, s64 time)
+static void seq_time(struct seq_file *m, int field_len, s64 time)
 {
 	char num[15];
 
 	snprint_time(num, sizeof(num), time);
-	seq_printf(m, " %14s", num);
+	seq_printf(m, " %*s", field_len, num);
 }
 
 static void seq_lock_time(struct seq_file *m, struct lock_time *lt)
 {
-	seq_printf(m, "%14lu", lt->nr);
-	seq_time(m, lt->min);
-	seq_time(m, lt->max);
-	seq_time(m, lt->total);
+	s64 avg;
+
+	if (lt->nr)
+		avg = div_s64(lt->total,lt->nr);
+	else
+		avg = 0;
+
+	seq_printf(m, "%8lu", lt->nr);
+	seq_time(m, 7, lt->min);
+	seq_time(m, 7, avg);
+	seq_time(m, 10, lt->max);
+	seq_time(m, 12, lt->total);
 }
 
-static void seq_stats(struct seq_file *m, struct lock_stat_data *data)
+static void
+seq_lock_time_bin(struct seq_file *m, char *name, struct lock_time *lock_time)
 {
-	char name[39];
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+	int k;
+	int last_k;
+	unsigned long *bin;
+
+	if (!lock_stat_histogram)
+		return;
+
+	if (!lock_time->nr)
+		return;
+
+	bin = lock_time->bin;
+
+	seq_printf(m, "%s\n", name);
+
+	/*
+	 * Only show non-zero bins, except show first and last zero bin
+	 * between bins that are shown to enable easy creation of line graphs.
+	 */
+	last_k = 0;
+	for (k = 0; k < MAX_LT_BIN; k++) {
+		if (bin[k]) {
+			if (last_k) {
+				if (last_k < k - 2)
+					seq_printf(m, " %3d %8d\n", last_k + 1, 0);
+				if (last_k < k - 1)
+					seq_printf(m, " %3d %8d\n", k - 1, 0);
+			}
+			last_k = k;
+
+			seq_printf(m, " %3d %8ld\n", k,
+				bin[k]);
+		}
+	}
+#endif
+}
+
+static void
+seq_stats(struct seq_file *m, struct lock_class_stats *stats, char *name)
+{
+	if (stats->write_holdtime.nr) {
+		if (stats->read_holdtime.nr)
+			seq_printf(m, "%38s-W:", name);
+		else
+			seq_printf(m, "%40s:", name);
+
+		seq_printf(m, "%8lu ", stats->bounces[bounce_contended_write]);
+		seq_lock_time(m, &stats->write_waittime);
+		seq_printf(m, " %8lu ", stats->bounces[bounce_acquired_write]);
+		seq_lock_time(m, &stats->write_holdtime);
+		seq_puts(m, "\n");
+
+		seq_lock_time_bin(m, "# wait time:", &stats->write_waittime);
+		seq_lock_time_bin(m, "# hold time:", &stats->write_holdtime);
+	}
+
+	if (stats->read_holdtime.nr) {
+		seq_printf(m, "%38s-R:", name);
+		seq_printf(m, "%8lu ", stats->bounces[bounce_contended_read]);
+		seq_lock_time(m, &stats->read_waittime);
+		seq_printf(m, " %8lu ", stats->bounces[bounce_acquired_read]);
+		seq_lock_time(m, &stats->read_holdtime);
+		seq_puts(m, "\n");
+
+		seq_lock_time_bin(m, "# wait time:", &stats->read_waittime);
+		seq_lock_time_bin(m, "# hold time:", &stats->read_holdtime);
+	}
+}
+
+static void seq_stats_total(struct seq_file *m, struct lock_stat_data *data)
+{
+	char *name;
 	struct lock_class *class;
-	struct lock_class_stats *stats;
-	int i, namelen;
+	int namelen;
+	struct lock_stat_seq *seq_data = m->private;
 
 	class = data->class;
-	stats = &data->stats;
 
-	namelen = 38;
+	/* save name for seq_stats_contention_points() */
+	name = seq_data->name;
+	namelen = NAMELEN;
+
 	if (class->name_version > 1)
 		namelen -= 2; /* XXX truncates versions > 9 */
 	if (class->subclass)
@@ -458,27 +545,51 @@ static void seq_stats(struct seq_file *m, struct lock_stat_data *data)
 		namelen += 2;
 	}
 
-	if (stats->write_holdtime.nr) {
-		if (stats->read_holdtime.nr)
-			seq_printf(m, "%38s-W:", name);
-		else
-			seq_printf(m, "%40s:", name);
+	/* save namelen for seq_stats_contention_points() */
+	seq_data->namelen = namelen;
 
-		seq_printf(m, "%14lu ", stats->bounces[bounce_contended_write]);
-		seq_lock_time(m, &stats->write_waittime);
-		seq_printf(m, " %14lu ", stats->bounces[bounce_acquired_write]);
-		seq_lock_time(m, &stats->write_holdtime);
-		seq_puts(m, "\n");
-	}
+	seq_stats(m, &data->stats, name);
+}
 
-	if (stats->read_holdtime.nr) {
-		seq_printf(m, "%38s-R:", name);
-		seq_printf(m, "%14lu ", stats->bounces[bounce_contended_read]);
-		seq_lock_time(m, &stats->read_waittime);
-		seq_printf(m, " %14lu ", stats->bounces[bounce_acquired_read]);
-		seq_lock_time(m, &stats->read_holdtime);
-		seq_puts(m, "\n");
-	}
+static void
+seq_stats_cpu(struct seq_file *m, struct lock_stat_data *data, int cpu)
+{
+	char name[NAMELEN + 1];
+	struct lock_class *class;
+	struct lock_class_stats *stats;
+
+	if (!lock_stat_percpu || !cpu_possible(cpu))
+		return;
+
+	class = data->class;
+
+	stats = lock_class_stats_cpu(class, cpu);
+
+	if (stats->read_holdtime.nr)
+		snprintf(name, NAMELEN, "|---  cpu %2d  ", cpu);
+	else
+		snprintf(name, NAMELEN, "|---  cpu %2d    ", cpu);
+
+	seq_stats(m, stats, name);
+}
+
+#define LINE_LEN (40 + 2 * (9 + 9 + 8 + 8 + 11 + 13))
+static void
+seq_stats_contention_points(struct seq_file *m, struct lock_stat_data *data)
+{
+	char *name;
+	struct lock_class *class;
+	struct lock_class_stats *stats;
+	int i, namelen;
+	struct lock_stat_seq *seq_data = m->private;
+
+	/* name, namelen were saved by seq_stats_total() */
+	name = seq_data->name;
+	namelen = seq_data->namelen;
+
+	class = data->class;
+	stats = &data->stats;
+
 
 	if (stats->read_waittime.nr + stats->write_waittime.nr == 0)
 		return;
@@ -497,7 +608,7 @@ static void seq_stats(struct seq_file *m, struct lock_stat_data *data)
 
 		snprintf(ip, sizeof(ip), "[<%p>]",
 				(void *)class->contention_point[i]);
-		seq_printf(m, "%40s %14lu %29s %pS\n",
+		seq_printf(m, "%40s          %8lu %29s %pS\n",
 			   name, stats->contention_point[i],
 			   ip, (void *)class->contention_point[i]);
 	}
@@ -512,39 +623,47 @@ static void seq_stats(struct seq_file *m, struct lock_stat_data *data)
 
 		snprintf(ip, sizeof(ip), "[<%p>]",
 				(void *)class->contending_point[i]);
-		seq_printf(m, "%40s %14lu %29s %pS\n",
+		seq_printf(m, "%40s          %8lu %29s %pS\n",
 			   name, stats->contending_point[i],
 			   ip, (void *)class->contending_point[i]);
 	}
 	if (i) {
 		seq_puts(m, "\n");
-		seq_line(m, '.', 0, 40 + 1 + 10 * (14 + 1));
+		seq_line(m, '.', 0, LINE_LEN);
 		seq_puts(m, "\n");
 	}
 }
 
 static void seq_header(struct seq_file *m)
 {
-	seq_printf(m, "lock_stat version 0.3\n");
+	seq_printf(m, "lock_stat version 0.3.2\n");
 
 	if (unlikely(!debug_locks))
 		seq_printf(m, "*WARNING* lock debugging disabled!! - possibly due to a lockdep warning\n");
 
-	seq_line(m, '-', 0, 40 + 1 + 10 * (14 + 1));
-	seq_printf(m, "%40s %14s %14s %14s %14s %14s %14s %14s %14s "
-			"%14s %14s\n",
-			"class name",
-			"con-bounces",
-			"contentions",
-			"waittime-min",
-			"waittime-max",
-			"waittime-total",
-			"acq-bounces",
-			"acquisitions",
-			"holdtime-min",
-			"holdtime-max",
-			"holdtime-total");
-	seq_line(m, '-', 0, 40 + 1 + 10 * (14 + 1));
+	seq_line(m, '-', 0, LINE_LEN);
+
+	seq_printf(m, "%40s %s %s %s %s\n",
+			"",
+			"-- contention ---",
+			"--------- wait time -------------------",
+			"-- acquisition --",
+			"--------- hold time -------------------");
+
+	seq_printf(m, "%40s %s %s %s %s\n",
+			"class name ",
+			"  bounce    count",
+			"    min     avg        max        total",
+			"  bounce   count",
+			"    min     avg        max        total");
+
+	seq_printf(m, "%40s %s %s %s %s\n",
+			"----------------------------------------",
+			"-------- --------",
+			"------- ------- ---------- ------------",
+			"-------- --------",
+			"------- ------- ---------- ------------");
+
 	seq_printf(m, "\n");
 }
 
@@ -565,7 +684,18 @@ static void *ls_start(struct seq_file *m, loff_t *pos)
 
 static void *ls_next(struct seq_file *m, void *v, loff_t *pos)
 {
-	(*pos)++;
+	struct lock_stat_seq *data = m->private;
+	if (v == SEQ_START_TOKEN) {
+		*pos = 1;
+		data->cpu = -1;
+	} else {
+		data->cpu++;
+
+		if (data->cpu > NR_CPUS) {
+			data->cpu = -1;
+			(*pos)++;
+		}
+	}
 	return ls_start(m, pos);
 }
 
@@ -575,10 +705,17 @@ static void ls_stop(struct seq_file *m, void *v)
 
 static int ls_show(struct seq_file *m, void *v)
 {
+	struct lock_stat_seq *data = m->private;
+	int cpu = data->cpu;
+
 	if (v == SEQ_START_TOKEN)
 		seq_header(m);
+	else if (cpu == -1)
+		seq_stats_total(m, v);
+	else if (cpu < NR_CPUS)
+		seq_stats_cpu(m, v, cpu);
 	else
-		seq_stats(m, v);
+		seq_stats_contention_points(m, v);
 
 	return 0;
 }

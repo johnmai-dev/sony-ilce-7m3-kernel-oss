@@ -1,3 +1,4 @@
+/* 2009-04-07: File changed by Sony Corporation */
 /*
  * arch/arm/kernel/return_address.c
  *
@@ -26,7 +27,11 @@ static int save_return_addr(struct stackframe *frame, void *d)
 	struct return_address_data *data = d;
 
 	if (!data->level) {
-		data->addr = (void *)frame->lr;
+		/*
+		 * walk_stackframe() sets the frame->pc rather than
+		 * frame->lr, so frame->pc should be used here.
+		 */
+		data->addr = (void *)frame->pc;
 
 		return 1;
 	} else {
@@ -41,7 +46,12 @@ void *return_address(unsigned int level)
 	struct stackframe frame;
 	register unsigned long current_sp asm ("sp");
 
-	data.level = level + 1;
+	/*
+	 * We are using frame->pc instead of frame->lr to
+	 * do backtrace, thus the trace level is 1 more than
+	 * using frame->lr.
+	 */
+        data.level = level + 2;
 
 	frame.fp = (unsigned long)__builtin_frame_address(0);
 	frame.sp = current_sp;

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/fs/ioctl.c
  *
@@ -15,8 +16,14 @@
 #include <linux/writeback.h>
 #include <linux/buffer_head.h>
 #include <linux/falloc.h>
+#include <trace/fs.h>
+#ifdef CONFIG_SNSC_VFP_DETECTION_IOCTL
+#include <asm/vfp_detect.h>
+#endif
 
 #include <asm/ioctls.h>
+
+DEFINE_TRACE(fs_ioctl);
 
 /* So that the fiemap access checks can't overflow on 32 bit machines. */
 #define FIEMAP_MAX_EXTENTS	(UINT_MAX / sizeof(struct fiemap_extent))
@@ -36,6 +43,12 @@ static long vfs_ioctl(struct file *filp, unsigned int cmd,
 		      unsigned long arg)
 {
 	int error = -ENOTTY;
+#ifdef CONFIG_SNSC_VFP_DETECTION_IOCTL
+	struct thread_info *curr = current_thread_info();
+
+	vfp_disable_hw();
+	curr->is_ioctl_context++;
+#endif
 
 	if (!filp->f_op || !filp->f_op->unlocked_ioctl)
 		goto out;
@@ -44,6 +57,9 @@ static long vfs_ioctl(struct file *filp, unsigned int cmd,
 	if (error == -ENOIOCTLCMD)
 		error = -EINVAL;
  out:
+#ifdef CONFIG_SNSC_VFP_DETECTION_IOCTL
+	curr->is_ioctl_context--;
+#endif
 	return error;
 }
 
@@ -577,6 +593,19 @@ int do_vfs_ioctl(struct file *filp, unsigned int fd, unsigned int cmd,
 			error = -ENOTTY;
 		break;
 
+#ifdef CONFIG_SNSC_FS_IOCTL_SYNC
+	case FIOFLSBUF:
+	{
+		struct super_block *sb;
+
+		sb = filp->f_path.dentry->d_inode->i_sb;
+		down_write(&sb->s_umount);
+		error = sync_filesystem(sb);
+		up_write(&sb->s_umount);
+		break;
+	}
+#endif
+
 	case FIFREEZE:
 		error = ioctl_fsfreeze(filp);
 		break;
@@ -610,6 +639,8 @@ SYSCALL_DEFINE3(ioctl, unsigned int, fd, unsigned int, cmd, unsigned long, arg)
 	filp = fget_light(fd, &fput_needed);
 	if (!filp)
 		goto out;
+
+	trace_fs_ioctl(fd, cmd, arg);
 
 	error = security_file_ioctl(filp, cmd, arg);
 	if (error)

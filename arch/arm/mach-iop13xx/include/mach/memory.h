@@ -1,3 +1,4 @@
+/* 2011-11-05: File changed by Sony Corporation */
 #ifndef __ASM_ARCH_MEMORY_H
 #define __ASM_ARCH_MEMORY_H
 
@@ -68,5 +69,7 @@ static inline unsigned long __lbus_to_virt(dma_addr_t x)
 
 #endif /* CONFIG_ARCH_IOP13XX */
 #endif /* !ASSEMBLY */
+
+#define PFN_TO_NID(addr)	(0)
 
 #endif

@@ -12,4 +12,14 @@
 extern int dump_write(struct file *file, const void *addr, int nr);
 extern int dump_seek(struct file *file, loff_t off);
 
+struct corewriter {
+	const char *name;
+	int (*write)(struct file *file, const void *addr, int nr);
+	int (*seek)(struct file *file, loff_t off);
+};
+
+#define COREWRITER_RAW 0
+extern struct corewriter core_raw;
+extern struct corewriter core_lz77;
+
 #endif /* _LINUX_COREDUMP_H */

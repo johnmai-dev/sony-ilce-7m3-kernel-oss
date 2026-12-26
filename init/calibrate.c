@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* calibrate.c: default delay calibration
  *
  * Excised from init/main.c
@@ -9,9 +10,10 @@
 #include <linux/init.h>
 #include <linux/timex.h>
 #include <linux/smp.h>
+#include <linux/snsc_boot_time.h>
 
 unsigned long lpj_fine;
-unsigned long preset_lpj;
+unsigned long preset_lpj = CONFIG_PRESET_LPJ;
 static int __init lpj_setup(char *str)
 {
 	preset_lpj = simple_strtoul(str,NULL,0);
@@ -248,6 +250,7 @@ void __cpuinit calibrate_delay(void)
 	unsigned long lpj;
 	static bool printed;
 
+	BOOT_TIME_ADD();
 	if (preset_lpj) {
 		lpj = preset_lpj;
 		if (!printed)

@@ -1,3 +1,4 @@
+/* 2011-01-18: File changed by Sony Corporation */
 /*
  * ioctl32.c: Conversion between 32bit and 64bit native ioctls.
  *
@@ -208,6 +209,8 @@ static int do_video_set_spu_palette(unsigned int fd, unsigned int cmd,
 
 	err  = get_user(palp, &up->palette);
 	err |= get_user(length, &up->length);
+	if (err)
+		return -EFAULT;
 
 	up_native = compat_alloc_user_space(sizeof(struct video_spu_palette));
 	err  = put_user(compat_ptr(palp), &up_native->palette);
@@ -880,6 +883,9 @@ COMPATIBLE_IOCTL(FS_IOC_FIEMAP)
 /* 0x00 */
 COMPATIBLE_IOCTL(FIBMAP)
 COMPATIBLE_IOCTL(FIGETBSZ)
+#ifdef CONFIG_SNSC_FS_IOCTL_SYNC
+COMPATIBLE_IOCTL(FIOFLSBUF)
+#endif
 /* 'X' - originally XFS but some now in the VFS */
 COMPATIBLE_IOCTL(FIFREEZE)
 COMPATIBLE_IOCTL(FITHAW)
@@ -1578,6 +1584,9 @@ asmlinkage long compat_sys_ioctl(unsigned int fd, unsigned int cmd,
 	case FIONBIO:
 	case FIOASYNC:
 	case FIOQSIZE:
+#ifdef CONFIG_SNSC_FS_IOCTL_SYNC
+	case FIOFLSBUF:
+#endif
 		break;
 
 #if defined(CONFIG_IA64) || defined(CONFIG_X86_64)

@@ -1,3 +1,4 @@
+/* 2009-07-06: File changed by Sony Corporation */
 #ifndef __LINUX_PAGEISOLATION_H
 #define __LINUX_PAGEISOLATION_H
 
@@ -23,8 +24,13 @@ undo_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn);
 /*
  * test all pages in [start_pfn, end_pfn)are isolated or not.
  */
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+extern int
+test_pages_isolated(unsigned long start_pfn, unsigned long end_pfn, unsigned long *data);
+#else
 extern int
 test_pages_isolated(unsigned long start_pfn, unsigned long end_pfn);
+#endif
 
 /*
  * Internal funcs.Changes pageblock's migrate type.

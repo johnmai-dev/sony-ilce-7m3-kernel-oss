@@ -1,3 +1,4 @@
+/* 2012-06-26: File changed by Sony Corporation */
 #ifndef _LINUX_MMZONE_H
 #define _LINUX_MMZONE_H
 
@@ -18,6 +19,9 @@
 #include <generated/bounds.h>
 #include <asm/atomic.h>
 #include <asm/page.h>
+#ifdef CONFIG_SPARSEMEM
+#include <asm/sparsemem.h>
+#endif
 
 /* Free memory management - zoned buddy allocator.  */
 #ifndef CONFIG_FORCE_MAX_ZONEORDER
@@ -117,6 +121,13 @@ enum zone_stat_item {
 	NR_ANON_TRANSPARENT_HUGEPAGES,
 	NR_VM_ZONE_STAT_ITEMS };
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+enum secgrp_stat_item {
+	NR_NODEORDER_RO = NR_VM_ZONE_STAT_ITEMS,
+	NR_NODEORDER_RW,
+	NR_SECGRP_STAT_ITEMS };
+#endif
+
 /*
  * We do arithmetic on the LRU lists in various places in the code,
  * so it is important to keep the active lists LRU_ACTIVE higher in
@@ -157,6 +168,20 @@ static inline int is_unevictable_lru(enum lru_list l)
 {
 	return (l == LRU_UNEVICTABLE);
 }
+
+/* Isolate inactive pages */
+#define ISOLATE_INACTIVE	((__force isolate_mode_t)0x1)
+/* Isolate active pages */
+#define ISOLATE_ACTIVE		((__force isolate_mode_t)0x2)
+/* Isolate clean file */
+#define ISOLATE_CLEAN		((__force isolate_mode_t)0x4)
+/* Isolate unmapped file */
+#define ISOLATE_UNMAPPED	((__force isolate_mode_t)0x8)
+/* Isolate for asynchronous migration */
+#define ISOLATE_ASYNC_MIGRATE	((__force isolate_mode_t)0x10)
+
+/* LRU Isolation modes. */
+typedef unsigned __bitwise__ isolate_mode_t;
 
 enum zone_watermarks {
 	WMARK_MIN,
@@ -311,7 +336,7 @@ struct zone {
 	 * free areas of different sizes
 	 */
 	spinlock_t		lock;
-	int                     all_unreclaimable; /* All pages pinned */
+
 #ifdef CONFIG_MEMORY_HOTPLUG
 	/* see spanned/present_pages for more description */
 	seqlock_t		span_seqlock;
@@ -459,7 +484,19 @@ static inline int zone_is_oom_locked(const struct zone *zone)
  * go. A value of 12 for DEF_PRIORITY implies that we will scan 1/4096th of the
  * queues ("queue_length >> 12") during an aging round.
  */
+#ifdef CONFIG_SNSC_KSWAPD_VARIABLE_DEF_PRIORITY
+#ifdef CONFIG_SNSC_KSWAPD_DYNAMIC_DEF_PRIORITY
+extern int saved_kswapd_def_priority;
+#endif
+extern int kswapd_def_priority; /* = CONFIG_SNSC_KSWAPD_DEF_PRIORITY */
+#define DEF_PRIORITY kswapd_def_priority
+#else
+#ifdef CONFIG_SNSC_KSWAPD_DEF_PRIORITY
+#define DEF_PRIORITY CONFIG_SNSC_KSWAPD_DEF_PRIORITY
+#else
 #define DEF_PRIORITY 12
+#endif
+#endif
 
 /* Maximum number of zones on a zonelist */
 #define MAX_ZONES_PER_ZONELIST (MAX_NUMNODES * MAX_NR_ZONES)
@@ -633,7 +670,7 @@ typedef struct pglist_data {
 					     range, including holes */
 	int node_id;
 	wait_queue_head_t kswapd_wait;
-	struct task_struct *kswapd;
+	struct task_struct *kswapd;	/* Protected by lock_memory_hotplug() */
 	int kswapd_max_order;
 	enum zone_type classzone_idx;
 } pg_data_t;
@@ -952,7 +989,9 @@ static inline unsigned long early_pfn_to_nid(unsigned long pfn)
 	((1UL << (PFN_SECTION_SHIFT - pageblock_order)) * NR_PAGEBLOCK_BITS)
 
 #if (MAX_ORDER - 1 + PAGE_SHIFT) > SECTION_SIZE_BITS
+#ifndef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
 #error Allocator MAX_ORDER exceeds SECTION_SIZE
+#endif
 #endif
 
 #define pfn_to_section_nr(pfn) ((pfn) >> PFN_SECTION_SHIFT)

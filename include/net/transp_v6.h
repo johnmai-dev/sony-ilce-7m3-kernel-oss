@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _TRANSP_V6_H
 #define _TRANSP_V6_H
 

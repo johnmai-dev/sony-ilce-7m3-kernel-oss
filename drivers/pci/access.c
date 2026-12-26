@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #include <linux/delay.h>
 #include <linux/pci.h>
 #include <linux/module.h>
@@ -441,7 +442,7 @@ void pci_unblock_user_cfg_access(struct pci_dev *dev)
 	WARN_ON(!dev->block_ucfg_access);
 
 	dev->block_ucfg_access = 0;
-	wake_up_all(&pci_ucfg_wait);
+	wake_up_all_locked(&pci_ucfg_wait);
 	raw_spin_unlock_irqrestore(&pci_lock, flags);
 }
 EXPORT_SYMBOL_GPL(pci_unblock_user_cfg_access);

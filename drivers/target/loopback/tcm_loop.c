@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*******************************************************************************
  *
  * This file contains the Linux/SCSI LLD virtual SCSI initiator driver

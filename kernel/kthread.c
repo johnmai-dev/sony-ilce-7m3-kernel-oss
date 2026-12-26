@@ -1,3 +1,4 @@
+/* 2010-08-18: File changed by Sony Corporation */
 /* Kernel thread helper functions.
  *   Copyright (C) 2004 IBM Corporation, Rusty Russell.
  *
@@ -17,6 +18,7 @@
 #include <linux/slab.h>
 #include <linux/freezer.h>
 #include <trace/events/sched.h>
+#include <linux/migrate_trace_lite.h>
 
 static DEFINE_SPINLOCK(kthread_create_lock);
 static LIST_HEAD(kthread_create_list);
@@ -204,6 +206,10 @@ void kthread_bind(struct task_struct *p, unsigned int cpu)
 
 	/* It's safe because the task is inactive. */
 	do_set_cpus_allowed(p, cpumask_of(cpu));
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+	p->cpus_allowed_saved_valid = 0;
+	p->cpu_saved = -1;
+#endif
 	p->flags |= PF_THREAD_BOUND;
 }
 EXPORT_SYMBOL(kthread_bind);

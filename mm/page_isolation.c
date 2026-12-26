@@ -1,3 +1,4 @@
+/* 2009-07-06: File changed by Sony Corporation */
 /*
  * linux/mm/page_isolation.c
  */
@@ -81,6 +82,11 @@ undo_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn)
 	}
 	return 0;
 }
+
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+extern int is_ext_reserved_area(unsigned long phys);
+#endif
+
 /*
  * Test all pages in the range is free(means isolated) or not.
  * all pages in [start_pfn...end_pfn) must be in the same zone.
@@ -88,31 +94,68 @@ undo_isolate_page_range(unsigned long start_pfn, unsigned long end_pfn)
  *
  * Returns 1 if all pages in the range is isolated.
  */
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+static int
+__test_page_isolated_in_pageblock(unsigned long pfn, unsigned long end_pfn,
+				  unsigned long *data)
+#else
 static int
 __test_page_isolated_in_pageblock(unsigned long pfn, unsigned long end_pfn)
+#endif
 {
 	struct page *page;
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	unsigned long offlined_pages = 0;  /* Just for calculate the correct
+					    * number of offlined pages. */
+#endif
 
 	while (pfn < end_pfn) {
 		if (!pfn_valid_within(pfn)) {
 			pfn++;
 			continue;
 		}
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+		if (is_ext_reserved_area(pfn << PAGE_SHIFT)) {
+			pfn++;
+			continue;
+		}
+		page = pfn_to_page(pfn);
+		if (PageBuddy(page)) {
+			pfn += 1 << page_order(page);
+			offlined_pages += 1 << page_order(page);
+		}
+		else if (page_count(page) == 0 &&
+			 page_private(page) == MIGRATE_ISOLATE) {
+			pfn += 1;
+			offlined_pages +=1;
+		}
+
+#else
 		page = pfn_to_page(pfn);
 		if (PageBuddy(page))
-			pfn += 1 << page_order(page);
-		else if (page_count(page) == 0 &&
+ 			pfn += 1 << page_order(page);
+ 		else if (page_count(page) == 0 &&
 				page_private(page) == MIGRATE_ISOLATE)
-			pfn += 1;
+ 			pfn += 1;
+#endif
 		else
 			break;
 	}
 	if (pfn < end_pfn)
 		return 0;
+
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	*data += offlined_pages;
+#endif
 	return 1;
 }
 
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+int test_pages_isolated(unsigned long start_pfn, unsigned long end_pfn,
+			unsigned long *data)
+#else
 int test_pages_isolated(unsigned long start_pfn, unsigned long end_pfn)
+#endif
 {
 	unsigned long pfn, flags;
 	struct page *page;
@@ -135,7 +178,11 @@ int test_pages_isolated(unsigned long start_pfn, unsigned long end_pfn)
 	/* Check all pages are free or Marked as ISOLATED */
 	zone = page_zone(page);
 	spin_lock_irqsave(&zone->lock, flags);
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	ret = __test_page_isolated_in_pageblock(start_pfn, end_pfn, data);
+#else
 	ret = __test_page_isolated_in_pageblock(start_pfn, end_pfn);
+#endif
 	spin_unlock_irqrestore(&zone->lock, flags);
 	return ret ? 0 : -EBUSY;
 }

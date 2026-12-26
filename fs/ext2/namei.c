@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/fs/ext2/namei.c
  *
@@ -37,7 +38,11 @@
 #include "acl.h"
 #include "xip.h"
 
+#ifdef CONFIG_LINUXTINY_DO_UNINLINE
+static int ext2_add_nondir(struct dentry *dentry, struct inode *inode)
+#else
 static inline int ext2_add_nondir(struct dentry *dentry, struct inode *inode)
+#endif
 {
 	int err = ext2_add_link(dentry, inode);
 	if (!err) {

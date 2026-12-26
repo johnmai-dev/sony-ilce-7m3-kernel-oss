@@ -1,3 +1,4 @@
+/* 2012-07-26: File changed by Sony Corporation */
 /*
  * Macros for manipulating and testing page->flags
  */
@@ -98,7 +99,7 @@ enum pageflags {
 #ifdef CONFIG_MMU
 	PG_mlocked,		/* Page is vma mlocked */
 #endif
-#ifdef CONFIG_ARCH_USES_PG_UNCACHED
+#if defined(CONFIG_ARCH_USES_PG_UNCACHED) || defined(CONFIG_EJ)
 	PG_uncached,		/* Page has been mapped as uncached */
 #endif
 #ifdef CONFIG_MEMORY_FAILURE
@@ -106,6 +107,9 @@ enum pageflags {
 #endif
 #ifdef CONFIG_TRANSPARENT_HUGEPAGE
 	PG_compound_lock,
+#endif
+#ifdef CONFIG_PAGECACHE_PREALLOC
+	PG_notoncache,		/* HW Cache has no data about this page */
 #endif
 	__NR_PAGEFLAGS,
 
@@ -197,6 +201,9 @@ static inline int __TestClearPage##uname(struct page *page) { return 0; }
 struct page;	/* forward declaration */
 
 TESTPAGEFLAG(Locked, locked)
+#ifdef CONFIG_SNSC_SSBOOT
+TESTCLEARFLAG(Locked, locked)
+#endif
 PAGEFLAG(Error, error) TESTCLEARFLAG(Error, error)
 PAGEFLAG(Referenced, referenced) TESTCLEARFLAG(Referenced, referenced)
 PAGEFLAG(Dirty, dirty) TESTSCFLAG(Dirty, dirty) __CLEARPAGEFLAG(Dirty, dirty)
@@ -263,7 +270,7 @@ PAGEFLAG_FALSE(Mlocked) SETPAGEFLAG_NOOP(Mlocked)
 	TESTCLEARFLAG_FALSE(Mlocked) __TESTCLEARFLAG_FALSE(Mlocked)
 #endif
 
-#ifdef CONFIG_ARCH_USES_PG_UNCACHED
+#if defined(CONFIG_ARCH_USES_PG_UNCACHED) || defined(CONFIG_EJ)
 PAGEFLAG(Uncached, uncached)
 #else
 PAGEFLAG_FALSE(Uncached)
@@ -276,6 +283,10 @@ TESTSCFLAG(HWPoison, hwpoison)
 #else
 PAGEFLAG_FALSE(HWPoison)
 #define __PG_HWPOISON 0
+#endif
+
+#ifdef CONFIG_PAGECACHE_PREALLOC
+__PAGEFLAG(NotOnCache, notoncache)
 #endif
 
 u64 stable_page_flags(struct page *page);
@@ -365,7 +376,7 @@ static inline void ClearPageCompound(struct page *page)
  * pages on the LRU and/or pagecache.
  */
 TESTPAGEFLAG(Compound, compound)
-__PAGEFLAG(Head, compound)
+__SETPAGEFLAG(Head, compound)  __CLEARPAGEFLAG(Head, compound)
 
 /*
  * PG_reclaim is used in combination with PG_compound to mark the
@@ -377,7 +388,13 @@ __PAGEFLAG(Head, compound)
  * PG_compound & PG_reclaim	=> Tail page
  * PG_compound & ~PG_reclaim	=> Head page
  */
+#define PG_head_mask ((1L << PG_compound))
 #define PG_head_tail_mask ((1L << PG_compound) | (1L << PG_reclaim))
+
+static inline int PageHead(struct page *page)
+{
+	return ((page->flags & PG_head_tail_mask) == PG_head_mask);
+}
 
 static inline int PageTail(struct page *page)
 {
@@ -453,13 +470,19 @@ static inline int PageTransCompound(struct page *page)
  * Flags checked when a page is freed.  Pages being freed should not have
  * these flags set.  It they are, there is a problem.
  */
-#define PAGE_FLAGS_CHECK_AT_FREE \
+#define _PAGE_FLAGS_CHECK_AT_FREE \
 	(1 << PG_lru	 | 1 << PG_locked    | \
 	 1 << PG_private | 1 << PG_private_2 | \
 	 1 << PG_writeback | 1 << PG_reserved | \
 	 1 << PG_slab	 | 1 << PG_swapcache | 1 << PG_active | \
 	 1 << PG_unevictable | __PG_MLOCKED | __PG_HWPOISON | \
 	 __PG_COMPOUND_LOCK)
+
+#ifdef CONFIG_PAGECACHE_PREALLOC
+#define PAGE_FLAGS_CHECK_AT_FREE ((1 << PG_notoncache) | _PAGE_FLAGS_CHECK_AT_FREE)
+#else
+#define PAGE_FLAGS_CHECK_AT_FREE _PAGE_FLAGS_CHECK_AT_FREE
+#endif
 
 /*
  * Flags checked when a page is prepped for return by the page allocator.

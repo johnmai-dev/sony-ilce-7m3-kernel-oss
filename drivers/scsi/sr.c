@@ -59,6 +59,9 @@
 #include "scsi_logging.h"
 #include "sr.h"
 
+#if (defined(CONFIG_SCSI_SONY_EXT))
+#include <scsi/scsi_sony_ext.h>
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 
 MODULE_DESCRIPTION("SCSI cdrom (sr) driver");
 MODULE_LICENSE("GPL");
@@ -718,6 +721,9 @@ static int sr_probe(struct device *dev)
 
 	sdev_printk(KERN_DEBUG, sdev,
 		    "Attached scsi CD-ROM %s\n", cd->cdi.name);
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	scsi_sony_ext_event_connect_node(disk->major,minor);
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
 	return 0;
 
 fail_put:
@@ -964,7 +970,24 @@ static void sr_kref_release(struct kref *kref)
 static int sr_remove(struct device *dev)
 {
 	struct scsi_cd *cd = dev_get_drvdata(dev);
-
+	
+#if (defined(CONFIG_SCSI_SONY_EXT))
+	{	struct gendisk	*disk;
+		if (cd) {
+			/* cd is valid. */
+			disk=cd->disk;
+			if (disk) {
+				/* disk is valid. */
+				/* Issue disconnect event. */
+				/* NOTE: optical CD and DVD have no partition. 
+				         Node number to access all media is major:first_minor.
+				*/
+				scsi_sony_ext_event_disconnect_node(disk->major,disk->first_minor);
+			}
+		}
+	}
+#endif /* (defined(CONFIG_SCSI_SONY_EXT)) */
+	
 	blk_queue_prep_rq(cd->device->request_queue, scsi_prep_fn);
 	del_gendisk(cd->disk);
 

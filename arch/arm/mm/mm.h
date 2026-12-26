@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifdef CONFIG_MMU
 
 /* the upper-most page table pointer */
@@ -21,7 +22,34 @@ const struct mem_type *get_mem_type(unsigned int type);
 
 extern void __flush_dcache_page(struct address_space *mapping, struct page *page);
 
+struct map_desc;
+
+#ifdef CONFIG_MEMORY_HOTPLUG
+extern void __mhp_init create_mapping(struct map_desc *md);
+#else
+extern void __init create_mapping(struct map_desc *md);
 #endif
 
+# ifdef CONFIG_EJ_USE_SUPERSECTION
+extern void __init change_super_into_sect(struct map_desc *md);
+# endif /* CONFIG_EJ_USE_SUPERSECTION */
+#endif
+
+#ifdef CONFIG_ZONE_DMA
+extern u32 arm_dma_limit;
+#else
+#define arm_dma_limit ((u32)~0)
+#endif
+
+struct pglist_data;
+
+#ifdef CONFIG_SNSC_SUPPORT_4KB_MAPPING
+#ifdef CONFIG_MEMORY_HOTPLUG
+void __mhp_init change_mapping(struct map_desc *md);
+#else
+void __init change_mapping(struct map_desc *md);
+#endif
+#endif
 void __init bootmem_init(void);
 void arm_mm_memblock_reserve(void);
+void reserve_node_zero(struct pglist_data *pgdat);

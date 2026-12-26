@@ -40,6 +40,8 @@
 #define DOMAIN_IO	0
 #endif
 
+#define NR_MMU_DOMAIN	16
+
 /*
  * Domain types
  */
@@ -50,8 +52,10 @@
 #else
 #define DOMAIN_MANAGER	1
 #endif
+#define DOMAIN_BITS	2
+#define DOMAIN_MASK	((1 << DOMAIN_BITS) - 1)
 
-#define domain_val(dom,type)	((type) << (2*(dom)))
+#define domain_val(dom,type)	((type) << (DOMAIN_BITS * (dom)))
 
 #ifndef __ASSEMBLY__
 
@@ -77,6 +81,9 @@
 #define set_domain(x)		do { } while (0)
 #define modify_domain(dom,type)	do { } while (0)
 #endif
+#ifdef CONFIG_EJ_USE_DOMAINS
+extern void mm_domain_access(unsigned int domain_mask, int enable);
+#endif /* CONFIG_EJ_USE_DOMAINS */
 
 /*
  * Generate the T (user) versions of the LDR/STR and related

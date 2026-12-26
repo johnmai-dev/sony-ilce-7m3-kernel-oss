@@ -1,3 +1,4 @@
+/* 2011-11-05: File changed by Sony Corporation */
 /*
  * Support for Sharp SL-Cxx00 Series of PDAs
  * Models: SL-C3000 (Spitz), SL-C1000 (Akita) and SL-C3100 (Borzoi)
@@ -976,6 +977,7 @@ static void __init spitz_fixup(struct machine_desc *desc,
 	sharpsl_save_param();
 	mi->nr_banks = 1;
 	mi->bank[0].start = 0xa0000000;
+	mi->bank[0].node = 0;
 	mi->bank[0].size = (64*1024*1024);
 }
 

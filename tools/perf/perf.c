@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * perf.c
  *
@@ -19,7 +20,7 @@ const char perf_usage_string[] =
 	"perf [--version] [--help] COMMAND [ARGS]";
 
 const char perf_more_info_string[] =
-	"See 'perf help COMMAND' for more information on a specific command.";
+	"Please, refer to perf distributed document.";
 
 int use_browser = -1;
 static int use_pager = -1;

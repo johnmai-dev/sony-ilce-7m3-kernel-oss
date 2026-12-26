@@ -1,3 +1,4 @@
+/* 2012-08-08: File changed by Sony Corporation */
 #ifndef _LINUX_MSDOS_FS_H
 #define _LINUX_MSDOS_FS_H
 
@@ -21,8 +22,9 @@
 #define CT_LE_W(v)	cpu_to_le16(v)
 #define CT_LE_L(v)	cpu_to_le32(v)
 
+#define MSDOS_ROOT_INO	 1	/* The root inode number */
+#define MSDOS_FSINFO_INO 2	/* Used for managing the FSINFO block */
 
-#define MSDOS_ROOT_INO	1	/* == MINIX_ROOT_INO */
 #define MSDOS_DIR_BITS	5	/* log2(sizeof(struct msdos_dir_entry)) */
 
 /* directory limit */
@@ -101,6 +103,9 @@ struct __fat_dirent {
 /* <linux/videotext.h> has used 0x72 ('r') in collision, so skip a few */
 #define FAT_IOCTL_GET_ATTRIBUTES	_IOR('r', 0x10, __u32)
 #define FAT_IOCTL_SET_ATTRIBUTES	_IOW('r', 0x11, __u32)
+#define FAT_IOCTL_CLOSE_NOSYNC	        _IOW('r', 0x60, __u32)
+#define FAT_IOCTL_EXPAND_SIZE	        _IOW('r', 0x61, __u32)
+#define FAT_IOCTL_CONCAT_DIRTY_PAGES	_IO('r', 0x62)
 
 struct fat_boot_sector {
 	__u8	ignored[3];	/* Boot strap short or near jump */

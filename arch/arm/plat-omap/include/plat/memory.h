@@ -1,3 +1,4 @@
+/* 2010-11-11: File changed by Sony Corporation */
 /*
  * arch/arm/plat-omap/include/mach/memory.h
  *
@@ -100,3 +101,9 @@
 
 #endif
 
+#ifdef CONFIG_SPARSEMEM
+#define SECTION_SIZE_BITS	CONFIG_SNSC_SPARSE_SECTION_SHIFT
+#define MAX_PHYSADDR_BITS	32
+#define MAX_PHYSMEM_BITS	32
+#define MAX_HOTPLUG_MEM		256 * 1024 * 1024
+#endif

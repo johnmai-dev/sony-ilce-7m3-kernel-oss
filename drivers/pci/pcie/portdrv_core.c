@@ -177,6 +177,11 @@ static int pcie_port_enable_msix(struct pci_dev *dev, int *vectors, int mask)
 	goto Exit;
 }
 
+int __weak arch_pcie_service_irqs(struct pci_dev *dev, int *irqs, int mask)
+{
+	return -1;
+}
+
 /**
  * init_service_irqs - initialize irqs for PCI Express port services
  * @dev: PCI Express port to handle
@@ -209,7 +214,7 @@ static int init_service_irqs(struct pci_dev *dev, int *irqs, int mask)
 		irqs[i] = irq;
 	irqs[PCIE_PORT_SERVICE_VC_SHIFT] = -1;
 
-	if (irq < 0)
+	if (arch_pcie_service_irqs(dev, irqs, mask) < 0  &&  irq < 0)
 		return -ENODEV;
 	return 0;
 }
@@ -237,7 +242,7 @@ static int get_port_device_capability(struct pci_dev *dev)
 	int services = 0, pos;
 	u16 reg16;
 	u32 reg32;
-	int cap_mask;
+	int cap_mask = 0;
 	int err;
 
 	if (pcie_ports_disabled)

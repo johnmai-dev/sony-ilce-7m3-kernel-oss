@@ -1,3 +1,4 @@
+/* 2009-03-24: File changed by Sony Corporation */
 #ifndef _linux_POSIX_TIMERS_H
 #define _linux_POSIX_TIMERS_H
 
@@ -113,6 +114,10 @@ void posix_timers_register_clock(const clockid_t clock_id, struct k_clock *new_c
 /* function to call to trigger timer event */
 int posix_timer_event(struct k_itimer *timr, int si_private);
 
+long clock_nanosleep_restart(struct restart_block *restart_block);
+
+#ifdef CONFIG_POSIX_CPU_TIMER
+
 void posix_cpu_timer_schedule(struct k_itimer *timer);
 
 void run_posix_cpu_timers(struct task_struct *task);
@@ -121,6 +126,87 @@ void posix_cpu_timers_exit_group(struct task_struct *task);
 
 void set_process_cpu_timer(struct task_struct *task, unsigned int clock_idx,
 			   cputime_t *newval, cputime_t *oldval);
+
+#else
+static inline void posix_cpu_timer_schedule(struct k_itimer *timer)
+{
+}
+
+static inline void run_posix_cpu_timers(struct task_struct *task)
+{
+}
+
+static inline void posix_cpu_timers_exit(struct task_struct *task)
+{
+}
+
+static inline void posix_cpu_timers_exit_group(struct task_struct *task)
+{
+}
+
+static inline void set_process_cpu_timer(struct task_struct *task, unsigned int clock_idx,
+			   cputime_t *newval, cputime_t *oldval)
+{
+}
+
+static inline int
+posix_cpu_clock_getres(const clockid_t which_clock, struct timespec *tp)
+{
+	return 0;
+}
+
+static inline int
+posix_cpu_clock_set(const clockid_t which_clock, const struct timespec *tp)
+{
+	return 0;
+}
+
+static inline int posix_cpu_clock_get(const clockid_t which_clock, struct timespec *tp)
+{
+	return 0;
+}
+static inline int cpu_clock_sample(const clockid_t which_clock, struct task_struct *p,
+                            union cpu_time_count *cpu)
+{
+	return 0;
+}
+
+static inline int posix_cpu_timer_create(struct k_itimer *new_timer)
+{
+	return 0;
+}
+
+static inline int posix_cpu_nsleep(const clockid_t which_clock, int flags,
+                            struct timespec *rqtp, struct timespec __user *rmtp)
+{
+	return 0;
+}
+
+static inline long posix_cpu_nsleep_restart(struct restart_block *restart_block)
+{
+	return 0;
+}
+
+static inline int posix_cpu_timer_del(struct k_itimer *timer)
+{
+	return 0;
+}
+
+static inline int posix_cpu_timer_set(struct k_itimer *timer, int flags,
+                               struct itimerspec *new, struct itimerspec *old)
+{
+	return 0;
+}
+
+static inline void posix_cpu_timer_get(struct k_itimer *timer, struct itimerspec *itp)
+{
+}
+
+static inline int posix_cpu_thread_init(void)
+{
+	return 0;
+}
+#endif
 
 long clock_nanosleep_restart(struct restart_block *restart_block);
 

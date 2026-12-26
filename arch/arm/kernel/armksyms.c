@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/armksyms.c
  *
@@ -46,6 +47,10 @@ extern void __aeabi_lmul(void);
 extern void __aeabi_uidiv(void);
 extern void __aeabi_uidivmod(void);
 extern void __aeabi_ulcmp(void);
+#ifdef CONFIG_EJ_NEED_DIV64
+extern void __aeabi_uldivmod(void);
+extern void __aeabi_ldivmod(void);
+#endif
 
 extern void fpundefinstr(void);
 
@@ -112,9 +117,6 @@ EXPORT_SYMBOL(__put_user_4);
 EXPORT_SYMBOL(__put_user_8);
 #endif
 
-	/* crypto hash */
-EXPORT_SYMBOL(sha_transform);
-
 	/* gcc lib functions */
 EXPORT_SYMBOL(__ashldi3);
 EXPORT_SYMBOL(__ashrdi3);
@@ -137,6 +139,16 @@ EXPORT_SYMBOL(__aeabi_lmul);
 EXPORT_SYMBOL(__aeabi_uidiv);
 EXPORT_SYMBOL(__aeabi_uidivmod);
 EXPORT_SYMBOL(__aeabi_ulcmp);
+#ifdef CONFIG_EJ_NEED_DIV64
+EXPORT_SYMBOL(__aeabi_uldivmod);
+EXPORT_SYMBOL(__aeabi_ldivmod);
+#else
+u64 __aeabi_uldivmod(u64 dividend, u64 divisor)
+{
+	return div64_u64(dividend, divisor);
+}
+EXPORT_SYMBOL(__aeabi_uldivmod);
+#endif
 #endif
 
 	/* bitops */

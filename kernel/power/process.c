@@ -1,3 +1,4 @@
+/* 2009-05-22: File changed by Sony Corporation */
 /*
  * drivers/power/process.c - Functions for starting/stopping processes on 
  *                           suspend transitions.
@@ -7,6 +8,7 @@
 
 
 #undef DEBUG
+#undef VERBOSE
 
 #include <linux/interrupt.h>
 #include <linux/oom.h>
@@ -20,7 +22,7 @@
 /* 
  * Timeout for stopping processes
  */
-#define TIMEOUT	(20 * HZ)
+#define TIMEOUT	(5 * HZ)
 
 static inline int freezable(struct task_struct * p)
 {
@@ -42,6 +44,18 @@ static int try_to_freeze_tasks(bool sig_only)
 	unsigned int elapsed_csecs;
 	bool wakeup = false;
 
+#ifdef CONFIG_SNSC_PM_SCHED_NORMAL_AT_FREEZE
+	struct sched_param param = { .sched_priority = 0 };
+	int policy = current->policy;
+	int prio = current->prio;
+	int error;
+
+	/* change scheduling policy to normal */
+	error = sched_setscheduler(current, SCHED_NORMAL, &param);
+	if (error)
+		return error;
+#endif
+
 	do_gettimeofday(&start);
 
 	end_time = jiffies + TIMEOUT;
@@ -53,6 +67,13 @@ static int try_to_freeze_tasks(bool sig_only)
 		todo = 0;
 		read_lock(&tasklist_lock);
 		do_each_thread(g, p) {
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+			p->cpus_allowed_saved = p->cpus_allowed;
+			p->cpus_allowed_saved_valid = 1;
+			if (frozen(p)) {
+				p->cpu_saved = task_cpu(p);
+			}
+#endif
 			if (frozen(p) || !freezable(p))
 				continue;
 
@@ -131,6 +152,17 @@ static int try_to_freeze_tasks(bool sig_only)
 			elapsed_csecs % 100);
 	}
 
+#ifdef CONFIG_SNSC_PM_SCHED_NORMAL_AT_FREEZE
+	/* restore scheduling policy/priority */
+	if (policy == SCHED_FIFO || policy == SCHED_RR) {
+		param.sched_priority = prio;
+	}
+	error = sched_setscheduler(current, policy, &param);
+	if (error) {
+		return error;
+	}
+#endif
+
 	return todo ? -EBUSY : 0;
 }
 
@@ -153,7 +185,10 @@ int freeze_processes(void)
 		goto Exit;
 	printk("done.");
 
+#ifndef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
 	oom_killer_disable();
+#endif
+
  Exit:
 	BUG_ON(in_atomic());
 	printk("\n");
@@ -161,7 +196,11 @@ int freeze_processes(void)
 	return error;
 }
 
+#ifdef CONFIG_SNSC_SSBOOT
+void thaw_tasks(bool nosig_only)
+#else
 static void thaw_tasks(bool nosig_only)
+#endif
 {
 	struct task_struct *g, *p;
 
@@ -181,11 +220,53 @@ static void thaw_tasks(bool nosig_only)
 	read_unlock(&tasklist_lock);
 }
 
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+#ifdef CONFIG_SNSC_SSBOOT
+void restore_affinity(void)
+#else
+static void restore_affinity(void)
+#endif
+{
+	struct task_struct *g, *p;
+	int ret;
+
+	read_lock(&tasklist_lock);
+	do_each_thread(g, p) {
+		if (p->cpus_allowed_saved_valid) {
+			p->cpus_allowed = p->cpus_allowed_saved;
+			p->rt.nr_cpus_allowed = cpumask_weight(&p->cpus_allowed);
+			p->cpus_allowed_saved_valid = 0;
+		}
+		if (!freezable(p))
+			continue;
+
+		if (p->cpu_saved > 0) {
+			ret = restore_task_cpu(p, p->cpu_saved);
+			if (!ret) {
+				printk("restore_affinity:%s(%d):failed.\n", p->comm, p->pid);
+			}
+#ifdef VERBOSE
+			else if (1 == ret) {
+				printk("restore_affinity:%s(%d):cpu#%d\n", p->comm, p->pid, p->cpu_saved);
+			}
+#endif
+		}
+		p->cpu_saved = -1;
+	} while_each_thread(g, p);
+	read_unlock(&tasklist_lock);
+}
+#endif /* CONFIG_SNSC_SAVE_AFFINITY */
+
 void thaw_processes(void)
 {
+#ifndef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
 	oom_killer_enable();
+#endif
 
 	printk("Restarting tasks ... ");
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+	restore_affinity();
+#endif /* CONFIG_SNSC_SAVE_AFFINITY */
 	thaw_workqueues();
 	thaw_tasks(true);
 	thaw_tasks(false);
@@ -193,3 +274,27 @@ void thaw_processes(void)
 	printk("done.\n");
 }
 
+#ifdef CONFIG_SNSC_SSBOOT
+int freeze_tasks(int freeze_user_space)
+{
+	int error;
+	bool sig_only;
+
+	printk("Stopping %s tasks ... ",
+	       freeze_user_space ? "user" : "kernel");
+
+	/* freeze tasks */
+	sig_only = (freeze_user_space) ? true : false;
+	error = try_to_freeze_tasks(sig_only);
+	if (error)
+		return error;
+
+	/* do sync after freeze user space */
+	if (freeze_user_space)
+		sys_sync();
+
+	printk("done.\n");
+	BUG_ON(in_atomic());
+	return 0;
+}
+#endif

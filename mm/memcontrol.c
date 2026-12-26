@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* memcontrol.c - Memory Controller
  *
  * Copyright IBM Corporation, 2007
@@ -57,6 +58,7 @@
 
 struct cgroup_subsys mem_cgroup_subsys __read_mostly;
 #define MEM_CGROUP_RECLAIM_RETRIES	5
+#define MEM_CGROUP_RECLAIM_DISTRESS_RETRIES 3
 struct mem_cgroup *root_mem_cgroup __read_mostly;
 
 #ifdef CONFIG_CGROUP_MEM_RES_CTLR_SWAP
@@ -242,6 +244,7 @@ struct mem_cgroup {
 	atomic_t	numainfo_events;
 	atomic_t	numainfo_updating;
 #endif
+	int	distress;
 	/*
 	 * Should the accounting and control be hierarchical, per subtree?
 	 */
@@ -276,7 +279,10 @@ struct mem_cgroup {
 	/*
 	 * percpu counter.
 	 */
-	struct mem_cgroup_stat_cpu *stat;
+	struct mem_cgroup_stat_cpu __percpu *stat;
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	s64     swap_limit;
+#endif
 	/*
 	 * used when a cpu is offlined or other synchronizations
 	 * See mem_cgroup_read_stat().
@@ -284,6 +290,8 @@ struct mem_cgroup {
 	struct mem_cgroup_stat_cpu nocpu_base;
 	spinlock_t pcp_counter_lock;
 };
+
+int	setdistress;
 
 /* Stuffs for move charges at task migration. */
 /*
@@ -579,6 +587,18 @@ static long mem_cgroup_read_stat(struct mem_cgroup *mem,
 	put_online_cpus();
 	return val;
 }
+
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+bool mem_cgroup_check_under_swap_limit(struct mem_cgroup *mem)
+{
+	s64 usage, limit;
+
+	usage = mem_cgroup_read_stat(mem, MEM_CGROUP_STAT_SWAPOUT);
+	limit = mem->swap_limit;
+
+	return (limit < 0 || usage < limit);
+}
+#endif
 
 static void mem_cgroup_swap_statistics(struct mem_cgroup *mem,
 					 bool charge)
@@ -971,6 +991,16 @@ void mem_cgroup_add_lru_list(struct page *page, enum lru_list lru)
 		return;
 	pc = lookup_page_cgroup(page);
 	VM_BUG_ON(PageCgroupAcctLRU(pc));
+	/*
+	 * putback:				charge:
+	 * SetPageLRU				SetPageCgroupUsed
+	 * smp_mb				smp_mb
+	 * PageCgroupUsed && add to memcg LRU	PageLRU && add to memcg LRU
+	 *
+	 * Ensure that one of the two sides adds the page to the memcg
+	 * LRU during a race.
+	 */
+	smp_mb();
 	if (!PageCgroupUsed(pc))
 		return;
 	/* Ensure pc->mem_cgroup is visible after reading PCG_USED. */
@@ -1022,7 +1052,16 @@ static void mem_cgroup_lru_add_after_commit(struct page *page)
 	unsigned long flags;
 	struct zone *zone = page_zone(page);
 	struct page_cgroup *pc = lookup_page_cgroup(page);
-
+	/*
+	 * putback:				charge:
+	 * SetPageLRU				SetPageCgroupUsed
+	 * smp_mb				smp_mb
+	 * PageCgroupUsed && add to memcg LRU	PageLRU && add to memcg LRU
+	 *
+	 * Ensure that one of the two sides adds the page to the memcg
+	 * LRU during a race.
+	 */
+	smp_mb();
 	/* taking care of that the page is added to LRU while we commit it */
 	if (likely(!PageLRU(page)))
 		return;
@@ -1032,7 +1071,6 @@ static void mem_cgroup_lru_add_after_commit(struct page *page)
 		mem_cgroup_add_lru_list(page, page_lru(page));
 	spin_unlock_irqrestore(&zone->lru_lock, flags);
 }
-
 
 void mem_cgroup_move_lists(struct page *page,
 			   enum lru_list from, enum lru_list to)
@@ -1155,6 +1193,21 @@ static unsigned long mem_cgroup_node_nr_anon_lru_pages(struct mem_cgroup *memcg,
 	return ret;
 }
 
+int mem_cgroup_check_distress(struct mem_cgroup * mem)
+{
+	return mem->distress;
+}
+
+void mem_cgroup_set_distress(struct mem_cgroup * mem)
+{
+	mem->distress = 1;
+}
+
+void mem_cgroup_reset_distress(struct mem_cgroup * mem)
+{
+	mem->distress = 0;
+}
+
 #if MAX_NUMNODES > 1
 static unsigned long mem_cgroup_nr_file_lru_pages(struct mem_cgroup *memcg)
 {
@@ -1251,7 +1304,8 @@ mem_cgroup_get_reclaim_stat_from_page(struct page *page)
 unsigned long mem_cgroup_isolate_pages(unsigned long nr_to_scan,
 					struct list_head *dst,
 					unsigned long *scanned, int order,
-					int mode, struct zone *z,
+					isolate_mode_t mode,
+					struct zone *z,
 					struct mem_cgroup *mem_cont,
 					int active, int file)
 {
@@ -1587,6 +1641,31 @@ static bool test_mem_cgroup_node_reclaimable(struct mem_cgroup *mem,
 }
 #if MAX_NUMNODES > 1
 
+bool mem_cgroup_is_reclaimable(struct mem_cgroup * mem, nodemask_t *scan_nodes)
+{
+	int nid;
+	*scan_nodes = node_states[N_HIGH_MEMORY];
+
+	for_each_node_mask(nid, node_states[N_HIGH_MEMORY]) {
+		if (test_mem_cgroup_node_reclaimable(mem, nid, false))
+			return true;
+	}
+	return false;
+
+
+}
+
+void  mem_cgroup_update_nodemask(struct mem_cgroup * mem, nodemask_t *scan_nodes)
+{
+	int nid;
+	*scan_nodes = node_states[N_HIGH_MEMORY];
+
+	for_each_node_mask(nid, node_states[N_HIGH_MEMORY]) {
+		if (!test_mem_cgroup_node_reclaimable(mem, nid, false))
+			node_clear(nid, *scan_nodes);
+	}
+}
+
 /*
  * Always updating the nodemask is not very good - even if we have an empty
  * list or the wrong list here, we can start from some node and traverse all
@@ -1595,7 +1674,6 @@ static bool test_mem_cgroup_node_reclaimable(struct mem_cgroup *mem,
  */
 static void mem_cgroup_may_update_nodemask(struct mem_cgroup *mem)
 {
-	int nid;
 	/*
 	 * numainfo_events > 0 means there was at least NUMAINFO_EVENTS_TARGET
 	 * pagein/pageout changes since the last update.
@@ -1606,13 +1684,7 @@ static void mem_cgroup_may_update_nodemask(struct mem_cgroup *mem)
 		return;
 
 	/* make a nodemask where this memcg uses memory from */
-	mem->scan_nodes = node_states[N_HIGH_MEMORY];
-
-	for_each_node_mask(nid, node_states[N_HIGH_MEMORY]) {
-
-		if (!test_mem_cgroup_node_reclaimable(mem, nid, false))
-			node_clear(nid, mem->scan_nodes);
-	}
+	mem_cgroup_update_nodemask(mem, &mem->scan_nodes);
 
 	atomic_set(&mem->numainfo_events, 0);
 	atomic_set(&mem->numainfo_updating, 0);
@@ -1836,6 +1908,7 @@ static int mem_cgroup_oom_unlock(struct mem_cgroup *mem)
 
 static DEFINE_MUTEX(memcg_oom_mutex);
 static DECLARE_WAIT_QUEUE_HEAD(memcg_oom_waitq);
+DEFINE_MUTEX(memcg_memplug_migration_mutex);
 
 struct oom_wait_info {
 	struct mem_cgroup *mem;
@@ -2228,6 +2301,11 @@ static int mem_cgroup_do_charge(struct mem_cgroup *mem, gfp_t gfp_mask,
 		flags |= MEM_CGROUP_RECLAIM_NOSWAP;
 	} else
 		mem_over_limit = mem_cgroup_from_res_counter(fail_res, res);
+
+	if(setdistress == 1) {
+		mem_over_limit->distress = 1;
+		setdistress = 0;
+	}
 	/*
 	 * nr_pages can be either a huge page (HPAGE_PMD_NR), a batch
 	 * of regular pages (CHARGE_BATCH), or a single regular page (1).
@@ -2240,9 +2318,13 @@ static int mem_cgroup_do_charge(struct mem_cgroup *mem, gfp_t gfp_mask,
 
 	if (!(gfp_mask & __GFP_WAIT))
 		return CHARGE_WOULDBLOCK;
-
+	if(oom_check)
+		 mutex_lock(&memcg_memplug_migration_mutex);
 	ret = mem_cgroup_hierarchical_reclaim(mem_over_limit, NULL,
 					      gfp_mask, flags, NULL);
+	if(oom_check)
+		 mutex_unlock(&memcg_memplug_migration_mutex);
+
 	if (mem_cgroup_margin(mem_over_limit) >= nr_pages)
 		return CHARGE_RETRY;
 	/*
@@ -2288,6 +2370,7 @@ static int __mem_cgroup_try_charge(struct mm_struct *mm,
 	int nr_oom_retries = MEM_CGROUP_RECLAIM_RETRIES;
 	struct mem_cgroup *mem = NULL;
 	int ret;
+	setdistress = 0;
 
 	/*
 	 * Unlike gloval-vm's OOM-kill, we're not in memory shortage
@@ -2368,6 +2451,9 @@ again:
 		if (oom && !nr_oom_retries) {
 			oom_check = true;
 			nr_oom_retries = MEM_CGROUP_RECLAIM_RETRIES;
+		}
+		else if(nr_oom_retries <= MEM_CGROUP_RECLAIM_DISTRESS_RETRIES) {
+			setdistress = 1;
 		}
 
 		ret = mem_cgroup_do_charge(mem, gfp_mask, batch, oom_check);
@@ -4040,6 +4126,63 @@ static int mem_cgroup_write(struct cgroup *cont, struct cftype *cft,
 	return ret;
 }
 
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+static u64 mem_cgroup_swap_limit_read(struct cgroup *cont, struct cftype *cft)
+{
+	struct mem_cgroup *mem = mem_cgroup_from_cont(cont);
+	u64 val;
+	int name;
+
+	name = cft->private;
+	switch (name) {
+	case RES_USAGE:
+		val = mem_cgroup_read_stat(mem, MEM_CGROUP_STAT_SWAPOUT) << PAGE_SHIFT;
+		break;
+	case RES_LIMIT:
+		val = mem->swap_limit << PAGE_SHIFT;
+		break;
+	default:
+		BUG();
+		break;
+	}
+	return val;
+}
+
+static int mem_cgroup_swap_limit_write(struct cgroup *cont, struct cftype *cft,
+				       const char *buffer)
+{
+	struct mem_cgroup *memcg = mem_cgroup_from_cont(cont);
+	int name;
+	unsigned long long val;
+	int ret;
+
+	name = cft->private;
+	switch (name) {
+	case RES_LIMIT:
+		if (mem_cgroup_is_root(memcg)) { /* Can't set limit on root */
+			ret = -EINVAL;
+			break;
+		}
+		/* This function does all necessary parse...reuse it */
+		ret = res_counter_memparse_write_strategy(buffer, &val);
+		if (ret)
+			break;
+		/* Restrict the limit to be either 0 or -1(unlimited) for now */
+		if (val != 0 && val != RESOURCE_MAX) {
+			ret = -EINVAL;
+			break;
+		}
+		memcg->swap_limit = val >> PAGE_SHIFT;
+		ret = 0;
+		break;
+	default:
+		ret = -EINVAL; /* should be BUG() ? */
+		break;
+	}
+	return ret;
+}
+#endif
+
 static void memcg_get_hierarchical_limit(struct mem_cgroup *memcg,
 		unsigned long long *mem_limit, unsigned long long *memsw_limit)
 {
@@ -4605,6 +4748,12 @@ static void mem_cgroup_usage_unregister_event(struct cgroup *cgrp,
 swap_buffers:
 	/* Swap primary and spare array */
 	thresholds->spare = thresholds->primary;
+	/* If all events are unregistered, free the spare array */
+	if (!new) {
+		kfree(thresholds->spare);
+		thresholds->spare = NULL;
+	}
+
 	rcu_assign_pointer(thresholds->primary, new);
 
 	/* To be sure that nobody uses thresholds */
@@ -4816,10 +4965,36 @@ static struct cftype memsw_cgroup_files[] = {
 	},
 };
 
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+static struct cftype swap_limit_cgroup_files[] = {
+	{
+		.name = "swap.usage_in_bytes",
+		.private = RES_USAGE,
+		.read_u64 = mem_cgroup_swap_limit_read,
+	},
+	{
+		.name = "swap.limit_in_bytes",
+		.private = RES_LIMIT,
+		.write_string = mem_cgroup_swap_limit_write,
+		.read_u64 = mem_cgroup_swap_limit_read,
+	},
+};
+#endif
+
 static int register_memsw_files(struct cgroup *cont, struct cgroup_subsys *ss)
 {
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	int ret;
+#endif
 	if (!do_swap_account)
 		return 0;
+
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	ret = cgroup_add_files(cont, ss, swap_limit_cgroup_files,
+			       ARRAY_SIZE(swap_limit_cgroup_files));
+	if (ret)
+		return ret;
+#endif
 	return cgroup_add_files(cont, ss, memsw_cgroup_files,
 				ARRAY_SIZE(memsw_cgroup_files));
 };
@@ -5041,6 +5216,7 @@ mem_cgroup_create(struct cgroup_subsys *ss, struct cgroup *cont)
 	}
 	mem->last_scanned_child = 0;
 	mem->last_scanned_node = MAX_NUMNODES;
+	mem->distress = 0;
 	INIT_LIST_HEAD(&mem->oom_notify);
 
 	if (parent)
@@ -5048,6 +5224,9 @@ mem_cgroup_create(struct cgroup_subsys *ss, struct cgroup *cont)
 	atomic_set(&mem->refcnt, 1);
 	mem->move_charge_at_immigrate = 0;
 	mutex_init(&mem->thresholds_lock);
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+	mem->swap_limit = 0;
+#endif
 	return &mem->css;
 free_out:
 	__mem_cgroup_free(mem);
@@ -5174,7 +5353,7 @@ static struct page *mc_handle_present_pte(struct vm_area_struct *vma,
 		return NULL;
 	if (PageAnon(page)) {
 		/* we don't move shared anon */
-		if (!move_anon() || page_mapcount(page) > 2)
+		if (!move_anon() || page_mapcount(page) > 1)
 			return NULL;
 	} else if (!move_file())
 		/* we ignore mapcount for file pages */

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * netfilter module for userspace packet logging daemons
  *
@@ -217,9 +218,9 @@ static void ipt_ulog_packet(unsigned int hooknum,
 	put_unaligned(skb->mark, &pm->mark);
 	pm->hook = hooknum;
 	if (prefix != NULL)
-		strncpy(pm->prefix, prefix, sizeof(pm->prefix));
+		strlcpy(pm->prefix, prefix, sizeof(pm->prefix));
 	else if (loginfo->prefix[0] != '\0')
-		strncpy(pm->prefix, loginfo->prefix, sizeof(pm->prefix));
+		strlcpy(pm->prefix, loginfo->prefix, sizeof(pm->prefix));
 	else
 		*(pm->prefix) = '\0';
 
@@ -232,12 +233,12 @@ static void ipt_ulog_packet(unsigned int hooknum,
 		pm->mac_len = 0;
 
 	if (in)
-		strncpy(pm->indev_name, in->name, sizeof(pm->indev_name));
+		strlcpy(pm->indev_name, in->name, sizeof(pm->indev_name));
 	else
 		pm->indev_name[0] = '\0';
 
 	if (out)
-		strncpy(pm->outdev_name, out->name, sizeof(pm->outdev_name));
+		strlcpy(pm->outdev_name, out->name, sizeof(pm->outdev_name));
 	else
 		pm->outdev_name[0] = '\0';
 

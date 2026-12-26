@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 #ifndef _LINUX_HIGHMEM_H
 #define _LINUX_HIGHMEM_H
 
@@ -5,6 +6,9 @@
 #include <linux/kernel.h>
 #include <linux/mm.h>
 #include <linux/uaccess.h>
+#ifdef CONFIG_SNSC_PAGE_MIGRATION_ALIAS_FIX
+#include <linux/sched.h>
+#endif
 #include <linux/hardirq.h>
 
 #include <asm/cacheflush.h>
@@ -175,7 +179,12 @@ static inline struct page *
 alloc_zeroed_user_highpage_movable(struct vm_area_struct *vma,
 					unsigned long vaddr)
 {
+#ifndef CONFIG_SNSC_THREAD_RSS
 	return __alloc_zeroed_user_highpage(__GFP_MOVABLE, vma, vaddr);
+#else
+	/* Page allocator will ignore __GFP_ANONYMOUS flag */
+	return __alloc_zeroed_user_highpage(__GFP_MOVABLE | __GFP_ANONYMOUS, vma, vaddr);
+#endif
 }
 
 static inline void clear_highpage(struct page *page)
@@ -248,4 +257,25 @@ static inline void copy_highpage(struct page *to, struct page *from)
 	kunmap_atomic(vfrom, KM_USER0);
 }
 
+#ifdef CONFIG_SNSC_PAGE_MIGRATION_ALIAS_FIX
+static inline void copy_highpage_flush(struct page *to, struct page *from)
+{
+	char *vfrom, *vto;
+
+	vfrom = kmap_atomic(from, KM_USER0);
+	vto = kmap_atomic(to, KM_USER1);
+
+#ifdef CONFIG_SNSC_PAGE_MIGRATION_DISABLE_PROCESS_MIGRATION
+	migrate_disable();
+#endif
+	copy_page(vto, vfrom);
+	flush_dcache_page(to);
+#ifdef CONFIG_SNSC_PAGE_MIGRATION_DISABLE_PROCESS_MIGRATION
+	migrate_enable();
+#endif
+
+	kunmap_atomic(vfrom, KM_USER0);
+	kunmap_atomic(vto, KM_USER1);
+}
+#endif
 #endif /* _LINUX_HIGHMEM_H */

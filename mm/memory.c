@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/mm/memory.c
  *
@@ -57,6 +58,9 @@
 #include <linux/swapops.h>
 #include <linux/elf.h>
 #include <linux/gfp.h>
+#include <linux/ssboot.h>
+#include <trace/swap.h>
+#include <trace/fault.h>
 
 #include <asm/io.h>
 #include <asm/pgalloc.h>
@@ -66,6 +70,10 @@
 #include <asm/pgtable.h>
 
 #include "internal.h"
+
+DEFINE_TRACE(swap_in);
+DEFINE_TRACE(page_fault_get_user_entry);
+DEFINE_TRACE(page_fault_get_user_exit);
 
 #ifndef CONFIG_NEED_MULTIPLE_NODES
 /* use the per-pgdat data instead for discontigmem - mbligh */
@@ -205,10 +213,14 @@ static int tlb_next_batch(struct mmu_gather *tlb)
 		return 1;
 	}
 
+	if (tlb->batch_count == MAX_GATHER_BATCH_COUNT)
+		return 0;
+
 	batch = (void *)__get_free_pages(GFP_NOWAIT | __GFP_NOWARN, 0);
 	if (!batch)
 		return 0;
 
+	tlb->batch_count++;
 	batch->next = NULL;
 	batch->nr   = 0;
 	batch->max  = MAX_GATHER_BATCH;
@@ -235,6 +247,7 @@ void tlb_gather_mmu(struct mmu_gather *tlb, struct mm_struct *mm, bool fullmm)
 	tlb->local.nr   = 0;
 	tlb->local.max  = ARRAY_SIZE(tlb->__pages);
 	tlb->active     = &tlb->local;
+	tlb->batch_count = 0;
 
 #ifdef CONFIG_HAVE_RCU_TABLE_FREE
 	tlb->batch = NULL;
@@ -595,10 +608,16 @@ void free_pgtables(struct mmu_gather *tlb, struct vm_area_struct *vma,
 int __pte_alloc(struct mm_struct *mm, struct vm_area_struct *vma,
 		pmd_t *pmd, unsigned long address)
 {
-	pgtable_t new = pte_alloc_one(mm, address);
 	int wait_split_huge_page;
-	if (!new)
+	pgtable_t new;
+
+	migrate_disable();
+
+	new = pte_alloc_one(mm, address);
+	if (!new) {
+		migrate_enable();
 		return -ENOMEM;
+	}
 
 	/*
 	 * Ensure all pte setup (eg. pte page lock and page clearing) are
@@ -624,6 +643,9 @@ int __pte_alloc(struct mm_struct *mm, struct vm_area_struct *vma,
 	} else if (unlikely(pmd_trans_splitting(*pmd)))
 		wait_split_huge_page = 1;
 	spin_unlock(&mm->page_table_lock);
+
+	migrate_enable();
+
 	if (new)
 		pte_free(mm, new);
 	if (wait_split_huge_page)
@@ -633,9 +655,15 @@ int __pte_alloc(struct mm_struct *mm, struct vm_area_struct *vma,
 
 int __pte_alloc_kernel(pmd_t *pmd, unsigned long address)
 {
-	pte_t *new = pte_alloc_one_kernel(&init_mm, address);
-	if (!new)
+	pte_t *new;
+
+	migrate_disable();
+
+	new = pte_alloc_one_kernel(&init_mm, address);
+	if (!new) {
+		migrate_enable();
 		return -ENOMEM;
+	}
 
 	smp_wmb(); /* See comment in __pte_alloc */
 
@@ -646,6 +674,9 @@ int __pte_alloc_kernel(pmd_t *pmd, unsigned long address)
 	} else
 		VM_BUG_ON(pmd_trans_splitting(*pmd));
 	spin_unlock(&init_mm.page_table_lock);
+
+	migrate_enable();
+
 	if (new)
 		pte_free_kernel(&init_mm, new);
 	return 0;
@@ -1131,6 +1162,12 @@ again:
 			struct page *page;
 
 			page = vm_normal_page(vma, addr, ptent);
+
+#if defined(CONFIG_SNSC_ENABLE_MMAP_HACK_FOR_DIRECT_IO_TEST) \
+    || defined(CONFIG_EJ_WORKAROUND_MMAP_RESERVED_PAGE)
+			if (page && PageReserved(page))
+				page = NULL;
+#endif
 			if (unlikely(details) && page) {
 				/*
 				 * unmap_shared_mapping_pages() wants to
@@ -1297,13 +1334,6 @@ static unsigned long unmap_page_range(struct mmu_gather *tlb,
 
 	return addr;
 }
-
-#ifdef CONFIG_PREEMPT
-# define ZAP_BLOCK_SIZE	(8 * PAGE_SIZE)
-#else
-/* No preempt: go for improved straight-line efficiency */
-# define ZAP_BLOCK_SIZE	(1024 * PAGE_SIZE)
-#endif
 
 /**
  * unmap_vmas - unmap a range of memory covered by a list of vma's
@@ -1640,6 +1670,9 @@ static inline int stack_guard_page(struct vm_area_struct *vma, unsigned long add
  * instead of __get_user_pages. __get_user_pages should be used only if
  * you need some special @gup_flags.
  */
+
+#define GUP_UTILIZE_COHERENCY_HINT (defined(CONFIG_EJ_GUP_EXPAND) && defined(ARCH_HAS_COHERENT_PAGE))
+
 int __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 		     unsigned long start, int nr_pages, unsigned int gup_flags,
 		     struct page **pages, struct vm_area_struct **vmas,
@@ -1741,6 +1774,8 @@ int __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 				int ret;
 				unsigned int fault_flags = 0;
 
+				trace_page_fault_get_user_entry(mm,
+					vma, start, foll_flags & FOLL_WRITE);
 				/* For mlock, just skip the stack guard page. */
 				if (foll_flags & FOLL_MLOCK) {
 					if (stack_guard_page(vma, start))
@@ -1755,6 +1790,7 @@ int __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 
 				ret = handle_mm_fault(mm, vma, start,
 							fault_flags);
+				trace_page_fault_get_user_exit(ret);
 
 				if (ret & VM_FAULT_ERROR) {
 					if (ret & VM_FAULT_OOM)
@@ -1763,7 +1799,7 @@ int __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 						   VM_FAULT_HWPOISON_LARGE)) {
 						if (i)
 							return i;
-						else if (gup_flags & FOLL_HWPOISON)
+						else if (foll_flags & FOLL_HWPOISON)
 							return -EHWPOISON;
 						else
 							return -EFAULT;
@@ -1810,7 +1846,21 @@ int __get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 				pages[i] = page;
 
 				flush_anon_page(vma, page, start);
-				flush_dcache_page(page);
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+				if (vma->vm_page_prot != pgprot_noncached(vma->vm_page_prot)) {
+#endif
+#if GUP_UTILIZE_COHERENCY_HINT
+					if (foll_flags & FOLL_DONTNEED_ICACHE_COHERENCY) {
+						coherent_page(page, 0);
+					} else {
+#endif /* GUP_UTILIZE_COHERENCY_HINT */
+					flush_dcache_page(page);
+#if GUP_UTILIZE_COHERENCY_HINT
+					}
+#endif /* GUP_UTILIZE_COHERENCY_HINT */
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+				}
+#endif /* CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE */
 			}
 next_page:
 			if (vmas)
@@ -1948,6 +1998,26 @@ int get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 				NULL);
 }
 EXPORT_SYMBOL(get_user_pages);
+
+#ifdef CONFIG_EJ_GUP_EXPAND
+int get_user_pages_noncoherent(struct task_struct *tsk, struct mm_struct *mm,
+		unsigned long start, int nr_pages, int write, int force,
+		struct page **pages, struct vm_area_struct **vmas)
+{
+	int flags = FOLL_TOUCH | FOLL_DONTNEED_ICACHE_COHERENCY;
+
+	if (pages)
+		flags |= FOLL_GET;
+	if (write)
+		flags |= FOLL_WRITE;
+	if (force)
+		flags |= FOLL_FORCE;
+
+	return __get_user_pages(tsk, mm, start, nr_pages, flags, pages, vmas,
+				NULL);
+}
+EXPORT_SYMBOL(get_user_pages_noncoherent);
+#endif /* CONFIG_EJ_GUP_EXPAND */
 
 /**
  * get_dump_page() - pin user page in memory while writing it to core dump
@@ -2170,6 +2240,10 @@ int vm_insert_mixed(struct vm_area_struct *vma, unsigned long addr,
 }
 EXPORT_SYMBOL(vm_insert_mixed);
 
+#ifndef pgprot_is_noncached
+# define pgprot_is_noncached(prot) (pgprot_noncached(prot) == prot)
+#endif /* !pgprot_is_noncached */
+
 /*
  * maps a range of physical memory into the requested pages. the old
  * mappings are removed. any references to nonexistent pages results
@@ -2189,6 +2263,15 @@ static int remap_pte_range(struct mm_struct *mm, pmd_t *pmd,
 	do {
 		BUG_ON(!pte_none(*pte));
 		set_pte_at(mm, addr, pte, pte_mkspecial(pfn_pte(pfn, prot)));
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+		if (pgprot_is_noncached(prot) && pfn_valid(pfn)) {
+			struct page *page = pfn_to_page(pfn);
+			if (PageReserved(page)) {
+				SetPageUncached(page);
+				pr_debug("%s: 0x%08lx uncached!\n", __func__, (long unsigned int) (page_to_phys(page)));
+			}
+		}
+#endif
 		pfn++;
 	} while (pte++, addr += PAGE_SIZE, addr != end);
 	arch_leave_lazy_mmu_mode();
@@ -2281,6 +2364,9 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
 		return -EINVAL;
 
 	vma->vm_flags |= VM_IO | VM_RESERVED | VM_PFNMAP;
+#ifdef CONFIG_EJ_DONT_FLUSH_UNCACHED_PAGE
+	vma->vm_flags |= VM_DONTCOPY;
+#endif
 
 	err = track_pfn_vma_new(vma, &prot, pfn, PAGE_ALIGN(size));
 	if (err) {
@@ -2311,6 +2397,53 @@ int remap_pfn_range(struct vm_area_struct *vma, unsigned long addr,
 	return err;
 }
 EXPORT_SYMBOL(remap_pfn_range);
+
+/**
+ * vm_iomap_memory - remap memory to userspace
+ * @vma: user vma to map to
+ * @start: start of area
+ * @len: size of area
+ *
+ * This is a simplified io_remap_pfn_range() for common driver use. The
+ * driver just needs to give us the physical memory range to be mapped,
+ * we'll figure out the rest from the vma information.
+ *
+ * NOTE! Some drivers might want to tweak vma->vm_page_prot first to get
+ * whatever write-combining details or similar.
+ */
+int vm_iomap_memory(struct vm_area_struct *vma, phys_addr_t start, unsigned long len)
+{
+	unsigned long vm_len, pfn, pages;
+
+	/* Check that the physical memory area passed in looks valid */
+	if (start + len < start)
+		return -EINVAL;
+	/*
+	 * You *really* shouldn't map things that aren't page-aligned,
+	 * but we've historically allowed it because IO memory might
+	 * just have smaller alignment.
+	 */
+	len += start & ~PAGE_MASK;
+	pfn = start >> PAGE_SHIFT;
+	pages = (len + ~PAGE_MASK) >> PAGE_SHIFT;
+	if (pfn + pages < pfn)
+		return -EINVAL;
+
+	/* We start the mapping 'vm_pgoff' pages into the area */
+	if (vma->vm_pgoff > pages)
+		return -EINVAL;
+	pfn += vma->vm_pgoff;
+	pages -= vma->vm_pgoff;
+
+	/* Can we fit all of the mapping? */
+	vm_len = vma->vm_end - vma->vm_start;
+	if (vm_len >> PAGE_SHIFT > pages)
+		return -EINVAL;
+
+	/* Ok, let it rip */
+	return io_remap_pfn_range(vma, vma->vm_start, pfn, vm_len, vma->vm_page_prot);
+}
+EXPORT_SYMBOL(vm_iomap_memory);
 
 static int apply_to_pte_range(struct mm_struct *mm, pmd_t *pmd,
 				     unsigned long addr, unsigned long end,
@@ -2887,7 +3020,52 @@ static int do_swap_page(struct mm_struct *mm, struct vm_area_struct *vma,
 	entry = pte_to_swp_entry(orig_pte);
 	if (unlikely(non_swap_entry(entry))) {
 		if (is_migration_entry(entry)) {
+#ifdef CONFIG_SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+		/*
+		 * Following situation should be avoided:
+		 *
+		 * On CPU0:
+		 * offline_pages()
+		 *   do_migrate_range()
+		 *     migrate_pages()
+		 *       unmap_and_move()
+		 *         <lock page>      <DM>
+		 *         rcu_read_lock();      <LRCU>
+		 *         try_to_unmap()          (0)
+		 *         move_to_new_page()
+		 *         rcu_read_unlock();     <URCU>
+		 *         <unlock page>     <UM>
+		 *         putback_lru_page()      (1)      <-- page is expected to be freed here.
+		 *   offline_isolated_pages()
+		 *     __offline_isolated_pages()
+		 *       spin_lock_irqsave(&zone->lock, flags);
+		 *       BUG_ON(page_count(page)); (2)      <-- Assume page has been freed. BUG occurs here.
+		 *       spin_unlock_irqrestore(&zone->lock, flags);
+		 *
+		 * On CPU1:
+		 * handle_pte_fault()
+		 *    do_swap_page()
+		 *      migration_entry_wait()
+		 *        get_page_unless_zero()  (3)
+		 *        wait_on_page_locked()
+		 *        put_page(page)          (4)
+		 *
+		 * At (2), CPU0 expects the pages has been freed by
+		 * (1). But (1) only drops the page's count, and free the
+		 * page if count is dropped to 0.
+		 *
+		 * If code is executed as CPU0(0) -> CPU1(3) -> CPU0(1) ->
+		 * CPU0(2) -> CPU1 (4), page will be freed at (4) but not
+		 * (1), causing BUG() at (2).
+		 */
+
+		extern struct rw_semaphore memplug_migration_sem;
+		down_read(&memplug_migration_sem);
+#endif
 			migration_entry_wait(mm, pmd, address);
+#ifdef CONFIG_SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+		up_read(&memplug_migration_sem);
+#endif
 		} else if (is_hwpoison_entry(entry)) {
 			ret = VM_FAULT_HWPOISON;
 		} else {
@@ -2915,8 +3093,11 @@ static int do_swap_page(struct mm_struct *mm, struct vm_area_struct *vma,
 		}
 
 		/* Had to read the page from swap area: Major fault */
+		(void)ssboot_optimizer_record(SSBOOT_OPTEVT_ANON, current,
+					address);
 		ret = VM_FAULT_MAJOR;
 		count_vm_event(PGMAJFAULT);
+		trace_swap_in(page, entry);
 		mem_cgroup_count_vm_event(mm, PGMAJFAULT);
 	} else if (PageHWPoison(page)) {
 		/*
@@ -3443,6 +3624,32 @@ unlock:
 	return 0;
 }
 
+#ifdef CONFIG_PREEMPT_RT_FULL
+void pagefault_disable(void)
+{
+	migrate_disable();
+	current->pagefault_disabled++;
+	/*
+	 * make sure to have issued the store before a pagefault
+	 * can hit.
+	 */
+	barrier();
+}
+EXPORT_SYMBOL(pagefault_disable);
+
+void pagefault_enable(void)
+{
+	/*
+	 * make sure to issue those last loads/stores before enabling
+	 * the pagefault handler again.
+	 */
+	barrier();
+	current->pagefault_disabled--;
+	migrate_enable();
+}
+EXPORT_SYMBOL(pagefault_enable);
+#endif
+
 /*
  * By the time we get here, we already hold the mm semaphore
  */
@@ -3465,6 +3672,7 @@ int handle_mm_fault(struct mm_struct *mm, struct vm_area_struct *vma,
 	if (unlikely(is_vm_hugetlb_page(vma)))
 		return hugetlb_fault(mm, vma, address, flags);
 
+retry:
 	pgd = pgd_offset(mm, address);
 	pud = pud_alloc(mm, pgd, address);
 	if (!pud)
@@ -3478,13 +3686,24 @@ int handle_mm_fault(struct mm_struct *mm, struct vm_area_struct *vma,
 							  pmd, flags);
 	} else {
 		pmd_t orig_pmd = *pmd;
+		int ret;
+
 		barrier();
 		if (pmd_trans_huge(orig_pmd)) {
 			if (flags & FAULT_FLAG_WRITE &&
 			    !pmd_write(orig_pmd) &&
-			    !pmd_trans_splitting(orig_pmd))
-				return do_huge_pmd_wp_page(mm, vma, address,
-							   pmd, orig_pmd);
+			    !pmd_trans_splitting(orig_pmd)) {
+				ret = do_huge_pmd_wp_page(mm, vma, address, pmd,
+							  orig_pmd);
+				/*
+				 * If COW results in an oom, the huge pmd will
+				 * have been split, so retry the fault on the
+				 * pte for a smaller charge.
+				 */
+				if (unlikely(ret & VM_FAULT_OOM))
+					goto retry;
+				return ret;
+			}
 			return 0;
 		}
 	}
@@ -3991,3 +4210,35 @@ void copy_user_huge_page(struct page *dst, struct page *src,
 	}
 }
 #endif /* CONFIG_TRANSPARENT_HUGEPAGE || CONFIG_HUGETLBFS */
+
+#if defined(CONFIG_PREEMPT_RT_FULL) && (USE_SPLIT_PTLOCKS > 0)
+/*
+ * Heinous hack, relies on the caller doing something like:
+ *
+ *   pte = alloc_pages(PGALLOC_GFP, 0);
+ *   if (pte)
+ *     pgtable_page_ctor(pte);
+ *   return pte;
+ *
+ * This ensures we release the page and return NULL when the
+ * lock allocation fails.
+ */
+struct page *pte_lock_init(struct page *page)
+{
+	page->ptl = kmalloc(sizeof(spinlock_t), GFP_KERNEL);
+	if (page->ptl) {
+		spin_lock_init(__pte_lockptr(page));
+	} else {
+		__free_page(page);
+		page = NULL;
+	}
+	return page;
+}
+
+void pte_lock_deinit(struct page *page)
+{
+	kfree(page->ptl);
+	page->mapping = NULL;
+}
+
+#endif

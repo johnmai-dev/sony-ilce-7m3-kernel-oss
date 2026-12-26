@@ -3,7 +3,7 @@
 # These targets are used from top-level makefile
 
 PHONY += oldconfig xconfig gconfig menuconfig config silentoldconfig update-po-config \
-	localmodconfig localyesconfig
+	localmodconfig localyesconfig dumpconfig dumpallconfig
 
 ifdef KBUILD_KCONFIG
 Kconfig := $(KBUILD_KCONFIG)
@@ -32,6 +32,12 @@ oldconfig: $(obj)/conf
 silentoldconfig: $(obj)/conf
 	$(Q)mkdir -p include/generated
 	$< --$@ $(Kconfig)
+
+dumpconfig: $(obj)/dumpconfig
+	$< $(DUMPCONFIG_FLAGS) arch/$(ARCH)/Kconfig
+
+dumpallconfig: $(obj)/dumpconfig
+	$< --all $(DUMPCONFIG_FLAGS) arch/$(ARCH)/Kconfig
 
 # if no path is given, then use src directory to find file
 ifdef LSMOD
@@ -169,11 +175,12 @@ conf-objs	:= conf.o  zconf.tab.o
 mconf-objs     := mconf.o zconf.tab.o $(lxdialog)
 nconf-objs     := nconf.o zconf.tab.o nconf.gui.o
 kxgettext-objs	:= kxgettext.o zconf.tab.o
+dumpconfig-objs := dumpconf.o zconf.tab.o
 qconf-cxxobjs	:= qconf.o
 qconf-objs	:= kconfig_load.o zconf.tab.o
 gconf-objs	:= gconf.o kconfig_load.o zconf.tab.o
 
-hostprogs-y := conf
+hostprogs-y := conf dumpconfig
 
 ifeq ($(MAKECMDGOALS),nconfig)
 	hostprogs-y += nconf

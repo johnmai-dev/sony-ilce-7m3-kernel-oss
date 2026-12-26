@@ -1,3 +1,4 @@
+/* 2007-06-22: File changed by Sony Corporation */
 /*
  *  linux/fs/file_table.c
  *
@@ -533,6 +534,37 @@ retry:
 	} while_file_list_for_each_entry;
 	lg_global_unlock(files_lglock);
 }
+
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+/**
+ * 	suspend_fs_may_remount_ro - ask file system can be remount as RO
+ *					on suspend.
+ *	@sb: superblock in question
+ *
+ *	returns 0 the file system CANNOT be remount as RO.
+ *	returns 1 otherwise.
+ */
+
+int suspend_fs_may_remount_ro(struct super_block *sb)
+{
+	struct file *file;
+
+	/* Check that no files are currently pending for deleting. */
+	lg_global_lock(files_lglock);
+	do_file_list_for_each_entry(sb, file) {
+		struct inode *inode = file->f_dentry->d_inode;
+
+		/* File with pending delete? */
+		if (inode->i_nlink == 0)
+			goto too_bad;
+	} while_file_list_for_each_entry;
+	lg_global_unlock(files_lglock);
+	return 1; /* Tis' cool bro. */
+too_bad:
+	lg_global_unlock(files_lglock);
+	return 0;
+}
+#endif /* CONFIG_SNSC_SAFE_SUSPEND */
 
 void __init files_init(unsigned long mempages)
 { 

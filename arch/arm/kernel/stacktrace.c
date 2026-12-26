@@ -1,10 +1,11 @@
+/* 2009-07-08: File changed by Sony Corporation */
 #include <linux/module.h>
 #include <linux/sched.h>
 #include <linux/stacktrace.h>
 
 #include <asm/stacktrace.h>
 
-#if defined(CONFIG_FRAME_POINTER) && !defined(CONFIG_ARM_UNWIND)
+#if !defined(CONFIG_ARM_UNWIND)
 /*
  * Unwind the current stack frame and store the new register values in the
  * structure passed as argument. Unwinding is equivalent to a function return,
@@ -25,10 +26,13 @@ int notrace unwind_frame(struct stackframe *frame)
 {
 	unsigned long high, low;
 	unsigned long fp = frame->fp;
+#ifdef CONFIG_SNSC_FIX_RACE_IN_UNWIND_CODE
+	unsigned long new_sp;
+#endif
 
 	/* only go to a higher address on the stack */
 	low = frame->sp;
-	high = ALIGN(low, THREAD_SIZE);
+	high = ALIGN(low, calc_stack_size(low));
 
 	/* check current frame pointer is within bounds */
 	if (fp < (low + 12) || fp + 4 >= high)
@@ -38,6 +42,13 @@ int notrace unwind_frame(struct stackframe *frame)
 	frame->fp = *(unsigned long *)(fp - 12);
 	frame->sp = *(unsigned long *)(fp - 8);
 	frame->pc = *(unsigned long *)(fp - 4);
+
+#ifdef CONFIG_SNSC_FIX_RACE_IN_UNWIND_CODE
+	/* check new stack pointer is within bounds */
+	new_sp = frame->sp;
+	if (new_sp < (fp + 4) || new_sp >= high)
+		return -EINVAL;
+#endif
 
 	return 0;
 }

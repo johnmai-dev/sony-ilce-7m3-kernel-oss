@@ -2,6 +2,8 @@
 # Makefile for PCI-Express PORT Driver
 #
 
+ccflags-$(CONFIG_PM_DEBUG)	:= -DDEBUG
+
 # Build PCI Express ASPM if needed
 obj-$(CONFIG_PCIEASPM)		+= aspm.o
 

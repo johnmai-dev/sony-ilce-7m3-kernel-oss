@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* linux/arch/arm/plat-s3c/pm.c
  *
  * Copyright 2008 Openmoko, Inc.
@@ -20,6 +21,7 @@
 #include <linux/io.h>
 
 #include <asm/cacheflush.h>
+#include <asm/suspend.h>
 #include <mach/hardware.h>
 #include <mach/map.h>
 
@@ -299,10 +301,6 @@ static int s3c_pm_enter(suspend_state_t state)
 	 * during the resume.  */
 
 	s3c_cpu_save(0, PLAT_PHYS_OFFSET - PAGE_OFFSET);
-
-	/* restore the cpu state using the kernel's cpu init code. */
-
-	cpu_init();
 
 	/* restore the system state */
 

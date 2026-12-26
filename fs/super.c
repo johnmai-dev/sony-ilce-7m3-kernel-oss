@@ -1,3 +1,4 @@
+/* 2007-06-22: File changed by Sony Corporation */
 /*
  *  linux/fs/super.c
  *
@@ -181,11 +182,6 @@ void deactivate_locked_super(struct super_block *s)
 	if (atomic_dec_and_test(&s->s_active)) {
 		cleancache_flush_fs(s);
 		fs->kill_sb(s);
-		/*
-		 * We need to call rcu_barrier so all the delayed rcu free
-		 * inodes are flushed before we release the fs module.
-		 */
-		rcu_barrier();
 		put_filesystem(fs);
 		put_super(s);
 	} else {
@@ -648,6 +644,142 @@ void emergency_remount(void)
 	}
 }
 
+#ifdef CONFIG_SNSC_SAFE_SUSPEND
+
+extern int suspend_fs_may_remount_ro(struct super_block *sb);
+
+static
+int suspend_do_remount_sb(struct super_block *sb)
+{
+	int retval=0;
+	int flags;
+
+	if (sb->s_flags & MS_RDONLY)
+		return 0;
+
+	shrink_dcache_sb(sb);
+        sync_filesystem(sb);
+
+	/* make sure there are no files with pending delete */
+	if (!suspend_fs_may_remount_ro(sb))
+		return -EBUSY;
+
+	if (!sb->s_op->remount_fs) {
+		return -ENOSYS;
+	}
+	flags = MS_RDONLY;
+	retval = sb->s_op->remount_fs(sb, &flags, NULL);
+	if (!retval) {
+	    sb->s_flags |= MS_RDONLY;
+	}
+	return retval;
+}
+
+/**
+ *	suspend_remount - make filesystems states clean on suspend.
+ */
+
+struct suspend_rw_fs {
+        struct list_head list;
+	struct super_block *sb;
+};
+
+static LIST_HEAD(suspend_rw_fs_list);
+
+static DEFINE_SPINLOCK(suspend_fs_list_lock);
+
+
+int suspend_remount(void)
+{
+	struct super_block *sb;
+	int retval=0;
+	int errcount=0;
+        struct suspend_rw_fs *p;
+        char buf[BDEVNAME_SIZE];
+
+	spin_lock(&sb_lock);
+	list_for_each_entry(sb, &super_blocks, s_list) {
+		sb->s_count++;
+		spin_unlock(&sb_lock);
+		down_read(&sb->s_umount);
+		if (sb->s_root && sb->s_bdev && !(sb->s_flags & MS_RDONLY)) {
+			p = (struct suspend_rw_fs*)
+				kmalloc(sizeof(struct suspend_rw_fs), GFP_ATOMIC);
+			if (p != NULL) {
+				retval = suspend_do_remount_sb(sb);
+				if (retval!=0) {
+					kfree(p);
+					goto err;
+				}
+                                spin_lock(&suspend_fs_list_lock);
+                                p->sb = sb;
+                                list_add(&p->list, &suspend_rw_fs_list);
+                                spin_unlock(&suspend_fs_list_lock);
+                                printk(KERN_WARNING "suspend_remount:%s \n",
+				       bdevname(sb->s_bdev, buf));
+			}
+			else {
+			err:
+				errcount ++;
+                                printk(KERN_ERR "suspend_remount:%s (err: %d)\n",
+                                        bdevname(sb->s_bdev, buf), retval);
+			}
+		}
+		drop_super(sb);
+		spin_lock(&sb_lock);
+	}
+	spin_unlock(&sb_lock);
+	return errcount;
+}
+
+/**
+ *	resume_remount - restore filesystems states on resume.
+ */
+
+int resume_remount(void)
+{
+	struct super_block *sb;
+        struct list_head *p, *n;
+        struct suspend_rw_fs *f;
+	int retval;
+	int flags;
+	int errcount=0;
+	char buf[BDEVNAME_SIZE];
+
+        spin_lock(&suspend_fs_list_lock);
+        list_for_each_safe(p, n, &suspend_rw_fs_list) {
+                f = list_entry(p, struct suspend_rw_fs, list);
+                sb = f-> sb;
+                list_del(p);
+                spin_unlock(&suspend_fs_list_lock);
+                kfree(f);
+
+		if (sb->s_op->remount_fs) {
+			flags=0;
+			retval = sb->s_op->remount_fs(sb, &flags, NULL);
+			if (retval) {
+                                printk(KERN_ERR "resume_remount: %s (%d)\n",
+					 bdevname(sb->s_bdev, buf), retval);
+				errcount++;
+			 }
+			else {
+				printk(KERN_WARNING "resume_remount: %s \n",
+					bdevname(sb->s_bdev, buf));
+				/* We can unconditionally remove
+				 * MS_RDONLY flags here, because all
+				 * members of suspend_rw_fs_list were
+				 * originally writable */
+				sb->s_flags &= ~MS_RDONLY;
+			}
+		}
+                spin_lock(&suspend_fs_list_lock);
+	}
+        spin_unlock(&suspend_fs_list_lock);
+	return errcount;
+}
+
+#endif /* CONFIG_SNSC_SAFE_SUSPEND */
+
 /*
  * Unnamed block devices are dummy devices used by virtual
  * filesystems which don't use real block-devices.  -- jrs
@@ -1009,6 +1141,8 @@ int freeze_super(struct super_block *sb)
 			printk(KERN_ERR
 				"VFS:Filesystem freeze failed\n");
 			sb->s_frozen = SB_UNFROZEN;
+			smp_wmb();
+			wake_up(&sb->s_wait_unfrozen);
 			deactivate_locked_super(sb);
 			return ret;
 		}

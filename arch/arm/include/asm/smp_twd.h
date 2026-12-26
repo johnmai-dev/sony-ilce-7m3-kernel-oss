@@ -21,6 +21,7 @@
 struct clock_event_device;
 
 extern void __iomem *twd_base;
+extern unsigned long twd_timer_rate;
 
 int twd_timer_ack(void);
 void twd_timer_setup(struct clock_event_device *);

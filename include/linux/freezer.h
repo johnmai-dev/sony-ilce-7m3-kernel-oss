@@ -1,3 +1,4 @@
+/* 2012-07-26: File changed by Sony Corporation */
 /* Freezer declarations */
 
 #ifndef FREEZER_H_INCLUDED
@@ -50,6 +51,19 @@ extern int thaw_process(struct task_struct *p);
 extern void refrigerator(void);
 extern int freeze_processes(void);
 extern void thaw_processes(void);
+
+#ifdef CONFIG_SNSC_SSBOOT
+/*
+ * Freeze/Thaw operation for Snapshot Boot
+ */
+#define FREEZER_KERNEL_THREADS	0
+#define FREEZER_USER_SPACE	1
+extern int freeze_tasks(int);
+extern void thaw_tasks(bool);
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+extern void restore_affinity(void);
+#endif
+#endif
 
 static inline int try_to_freeze(void)
 {

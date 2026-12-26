@@ -1,7 +1,11 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _ASMARM_TRAP_H
 #define _ASMARM_TRAP_H
 
 #include <linux/list.h>
+
+struct pt_regs;
+struct task_struct;
 
 struct undef_hook {
 	struct list_head node;

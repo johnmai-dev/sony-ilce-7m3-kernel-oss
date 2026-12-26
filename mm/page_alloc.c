@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/mm/page_alloc.c
  *
@@ -55,8 +56,12 @@
 #include <linux/compaction.h>
 #include <trace/events/kmem.h>
 #include <linux/ftrace_event.h>
+#include <trace/page_alloc.h>
 #include <linux/memcontrol.h>
 #include <linux/prefetch.h>
+#include <linux/locallock.h>
+#include <linux/thread_rss.h>
+#include <linux/mm_inline.h>
 
 #include <asm/tlbflush.h>
 #include <asm/div64.h>
@@ -77,6 +82,36 @@ EXPORT_PER_CPU_SYMBOL(numa_node);
 DEFINE_PER_CPU(int, _numa_mem_);		/* Kernel "local memory" node */
 EXPORT_PER_CPU_SYMBOL(_numa_mem_);
 #endif
+
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+extern void pages_account(const void *caller, const void *addr, int size, int req);
+extern void pages_account_remove_caller(unsigned long addr);
+extern const void __get_free_pages_start;
+extern const void __get_free_pages_end;
+extern const void alloc_pages_current_start;
+extern const void alloc_pages_current_end;
+#endif
+
+#ifdef CONFIG_SNSC_SET_MIN_FREE_KB
+static int set_min_free_kb = 1;
+#else
+static int set_min_free_kb = 0;
+#endif
+
+module_param_named(minkb, set_min_free_kb, int, S_IRUSR);
+
+#ifdef CONFIG_EJ
+static int watermark_chk_high_order;
+module_param_named(wmchkhigh, watermark_chk_high_order, bool, S_IRUSR|S_IWUSR);
+static int wmark_lo_kb;
+module_param_named(lokb, wmark_lo_kb, int, S_IRUSR);
+static int wmark_hi_kb;
+module_param_named(hikb, wmark_hi_kb, int, S_IRUSR);
+# define KB_TO_PAGE(x) ((x) >> (PAGE_SHIFT - 10))
+#endif /* CONFIG_EJ */
+
+static int enable_backtrace;
+module_param_named(backtrace, enable_backtrace, bool, S_IRUSR|S_IWUSR);
 
 /*
  * Array of node states.
@@ -132,6 +167,9 @@ void pm_restrict_gfp_mask(void)
 #ifdef CONFIG_HUGETLB_PAGE_SIZE_VARIABLE
 int pageblock_order __read_mostly;
 #endif
+
+DEFINE_TRACE(page_alloc);
+DEFINE_TRACE(page_free);
 
 static void __free_pages_ok(struct page *page, unsigned int order);
 
@@ -222,6 +260,18 @@ EXPORT_SYMBOL(nr_node_ids);
 EXPORT_SYMBOL(nr_online_nodes);
 #endif
 
+static DEFINE_LOCAL_IRQ_LOCK(pa_lock);
+
+#ifdef CONFIG_PREEMPT_RT_BASE
+# define cpu_lock_irqsave(cpu, flags)		\
+	local_lock_irqsave_on(pa_lock, flags, cpu)
+# define cpu_unlock_irqrestore(cpu, flags)		\
+	local_unlock_irqrestore_on(pa_lock, flags, cpu)
+#else
+# define cpu_lock_irqsave(cpu, flags)		local_irq_save(flags)
+# define cpu_unlock_irqrestore(cpu, flags)	local_irq_restore(flags)
+#endif
+
 int page_group_by_mobility_disabled __read_mostly;
 
 static void set_pageblock_migratetype(struct page *page, int migratetype)
@@ -235,6 +285,20 @@ static void set_pageblock_migratetype(struct page *page, int migratetype)
 }
 
 bool oom_killer_disabled __read_mostly;
+
+#ifdef CONFIG_MEMORY_HOTPLUG
+void set_range_migratetype(unsigned long start_pfn, unsigned long end_pfn, int migratetype)
+{
+	struct zone *zone;
+	unsigned long flags;
+	for (; start_pfn < end_pfn; start_pfn += pageblock_nr_pages) {
+		zone = page_zone(pfn_to_page(start_pfn));
+		spin_lock_irqsave(&zone->lock, flags);
+		set_pageblock_migratetype(pfn_to_page(start_pfn), migratetype);
+		spin_unlock_irqrestore(&zone->lock, flags);
+	}
+}
+#endif
 
 #ifdef CONFIG_DEBUG_VM
 static int page_outside_zone_boundaries(struct zone *zone, struct page *page)
@@ -317,6 +381,8 @@ static void bad_page(struct page *page)
 	printk(KERN_ALERT "BUG: Bad page state in process %s  pfn:%05lx\n",
 		current->comm, page_to_pfn(page));
 	dump_page(page);
+
+	dump_page_event(page);
 
 	dump_stack();
 out:
@@ -540,8 +606,13 @@ static inline void __free_one_page(struct page *page,
 		combined_idx = buddy_idx & page_idx;
 		higher_page = page + (combined_idx - page_idx);
 		buddy_idx = __find_buddy_index(combined_idx, order + 1);
-		higher_buddy = page + (buddy_idx - combined_idx);
+		higher_buddy = higher_page + (buddy_idx - combined_idx);
+#ifdef CONFIG_HOLES_IN_ZONE
+		if (pfn_valid_within(page_to_pfn(page) + (buddy_idx - combined_idx))
+			&&page_is_buddy(higher_page, higher_buddy, order + 1)) {
+#else
 		if (page_is_buddy(higher_page, higher_buddy, order + 1)) {
+#endif
 			list_add_tail(&page->lru,
 				&zone->free_area[order].free_list[migratetype]);
 			goto out;
@@ -580,7 +651,7 @@ static inline int free_pages_check(struct page *page)
 }
 
 /*
- * Frees a number of pages from the PCP lists
+ * Frees a number of pages which have been collected from the pcp lists.
  * Assumes all pages on list are in same zone, and of same order.
  * count is the number of pages to free.
  *
@@ -591,15 +662,40 @@ static inline int free_pages_check(struct page *page)
  * pinned" detection logic.
  */
 static void free_pcppages_bulk(struct zone *zone, int count,
-					struct per_cpu_pages *pcp)
+			       struct list_head *list)
 {
-	int migratetype = 0;
-	int batch_free = 0;
 	int to_free = count;
+	unsigned long flags;
 
-	spin_lock(&zone->lock);
-	zone->all_unreclaimable = 0;
+	spin_lock_irqsave(&zone->lock, flags);
 	zone->pages_scanned = 0;
+
+	while (!list_empty(list)) {
+		struct page *page = list_first_entry(list, struct page, lru);
+
+		/* must delete as __free_one_page list manipulates */
+		list_del(&page->lru);
+		/* MIGRATE_MOVABLE list may include MIGRATE_RESERVEs */
+		__free_one_page(page, zone, 0, page_private(page));
+		trace_mm_page_pcpu_drain(page, 0, page_private(page));
+		to_free--;
+	}
+	WARN_ON(to_free != 0);
+	__mod_zone_page_state(zone, NR_FREE_PAGES, count);
+	spin_unlock_irqrestore(&zone->lock, flags);
+}
+
+/*
+ * Moves a number of pages from the PCP lists to free list which
+ * is freed outside of the locked region.
+ *
+ * Assumes all pages on list are in same zone, and of same order.
+ * count is the number of pages to free.
+ */
+static void isolate_pcp_pages(int to_free, struct per_cpu_pages *src,
+			      struct list_head *dst)
+{
+	int migratetype = 0, batch_free = 0;
 
 	while (to_free) {
 		struct page *page;
@@ -616,7 +712,7 @@ static void free_pcppages_bulk(struct zone *zone, int count,
 			batch_free++;
 			if (++migratetype == MIGRATE_PCPTYPES)
 				migratetype = 0;
-			list = &pcp->lists[migratetype];
+			list = &src->lists[migratetype];
 		} while (list_empty(list));
 
 		/* This is the only non-empty list. Free them all. */
@@ -624,28 +720,24 @@ static void free_pcppages_bulk(struct zone *zone, int count,
 			batch_free = to_free;
 
 		do {
-			page = list_entry(list->prev, struct page, lru);
-			/* must delete as __free_one_page list manipulates */
+			page = list_last_entry(list, struct page, lru);
 			list_del(&page->lru);
-			/* MIGRATE_MOVABLE list may include MIGRATE_RESERVEs */
-			__free_one_page(page, zone, 0, page_private(page));
-			trace_mm_page_pcpu_drain(page, 0, page_private(page));
+			list_add(&page->lru, dst);
 		} while (--to_free && --batch_free && !list_empty(list));
 	}
-	__mod_zone_page_state(zone, NR_FREE_PAGES, count);
-	spin_unlock(&zone->lock);
 }
 
 static void free_one_page(struct zone *zone, struct page *page, int order,
 				int migratetype)
 {
-	spin_lock(&zone->lock);
-	zone->all_unreclaimable = 0;
+	unsigned long flags;
+
+	spin_lock_irqsave(&zone->lock, flags);
 	zone->pages_scanned = 0;
 
 	__free_one_page(page, zone, order, migratetype);
 	__mod_zone_page_state(zone, NR_FREE_PAGES, 1 << order);
-	spin_unlock(&zone->lock);
+	spin_unlock_irqrestore(&zone->lock, flags);
 }
 
 static bool free_pages_prepare(struct page *page, unsigned int order)
@@ -655,6 +747,9 @@ static bool free_pages_prepare(struct page *page, unsigned int order)
 
 	trace_mm_page_free_direct(page, order);
 	kmemcheck_free_shadow(page, order);
+
+	trace_page_free(page, order);
+	trace_thread_rss_free(PAGE_SIZE << order);
 
 	if (PageAnon(page))
 		page->mapping = NULL;
@@ -670,6 +765,7 @@ static bool free_pages_prepare(struct page *page, unsigned int order)
 	}
 	arch_free_page(page, order);
 	kernel_map_pages(page, 1 << order, 0);
+	trace_page_event(page, 1 << order, PAGE_EVENT_FREE);
 
 	return true;
 }
@@ -679,16 +775,23 @@ static void __free_pages_ok(struct page *page, unsigned int order)
 	unsigned long flags;
 	int wasMlocked = __TestClearPageMlocked(page);
 
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	{
+		void *caller = __builtin_return_address(0);
+		pages_account(caller, page_address(page), PAGE_SIZE<<order, -1);
+	}
+#endif
+
 	if (!free_pages_prepare(page, order))
 		return;
 
-	local_irq_save(flags);
+	local_lock_irqsave(pa_lock, flags);
 	if (unlikely(wasMlocked))
 		free_page_mlock(page);
 	__count_vm_events(PGFREE, 1 << order);
 	free_one_page(page_zone(page), page, order,
 					get_pageblock_migratetype(page));
-	local_irq_restore(flags);
+	local_unlock_irqrestore(pa_lock, flags);
 }
 
 /*
@@ -782,6 +885,7 @@ static int prep_new_page(struct page *page, int order, gfp_t gfp_flags)
 
 	arch_alloc_page(page, order);
 	kernel_map_pages(page, 1 << order, 1);
+	trace_page_event(page, 1 << order, PAGE_EVENT_ALLOC);
 
 	if (gfp_flags & __GFP_ZERO)
 		prep_zero_page(page, order, gfp_flags);
@@ -996,7 +1100,12 @@ static struct page *__rmqueue(struct zone *zone, unsigned int order,
 retry_reserve:
 	page = __rmqueue_smallest(zone, order, migratetype);
 
+#ifdef CONFIG_SNSC_MEMPLUG
+	/* If it is ZONE_MOVABLE, do not fallback */
+	if (unlikely(!page) && zone -> name != zone_names[ZONE_MOVABLE] && migratetype != MIGRATE_RESERVE) {
+#else
 	if (unlikely(!page) && migratetype != MIGRATE_RESERVE) {
+#endif
 		page = __rmqueue_fallback(zone, order, migratetype);
 
 		/*
@@ -1064,16 +1173,18 @@ static int rmqueue_bulk(struct zone *zone, unsigned int order,
 void drain_zone_pages(struct zone *zone, struct per_cpu_pages *pcp)
 {
 	unsigned long flags;
+	LIST_HEAD(dst);
 	int to_drain;
 
-	local_irq_save(flags);
+	local_lock_irqsave(pa_lock, flags);
 	if (pcp->count >= pcp->batch)
 		to_drain = pcp->batch;
 	else
 		to_drain = pcp->count;
-	free_pcppages_bulk(zone, to_drain, pcp);
+	isolate_pcp_pages(to_drain, pcp, &dst);
 	pcp->count -= to_drain;
-	local_irq_restore(flags);
+	local_unlock_irqrestore(pa_lock, flags);
+	free_pcppages_bulk(zone, to_drain, &dst);
 }
 #endif
 
@@ -1092,16 +1203,21 @@ static void drain_pages(unsigned int cpu)
 	for_each_populated_zone(zone) {
 		struct per_cpu_pageset *pset;
 		struct per_cpu_pages *pcp;
+		LIST_HEAD(dst);
+		int count;
 
-		local_irq_save(flags);
+		cpu_lock_irqsave(cpu, flags);
 		pset = per_cpu_ptr(zone->pageset, cpu);
 
 		pcp = &pset->pcp;
-		if (pcp->count) {
-			free_pcppages_bulk(zone, pcp->count, pcp);
+		count = pcp->count;
+		if (count) {
+			isolate_pcp_pages(count, pcp, &dst);
 			pcp->count = 0;
 		}
-		local_irq_restore(flags);
+		cpu_unlock_irqrestore(cpu, flags);
+		if (count)
+			free_pcppages_bulk(zone, count, &dst);
 	}
 }
 
@@ -1118,7 +1234,14 @@ void drain_local_pages(void *arg)
  */
 void drain_all_pages(void)
 {
+#ifndef CONFIG_PREEMPT_RT_BASE
 	on_each_cpu(drain_local_pages, NULL, 1);
+#else
+	int i;
+
+	for_each_online_cpu(i)
+		drain_pages(i);
+#endif
 }
 
 #ifdef CONFIG_HIBERNATION
@@ -1169,12 +1292,19 @@ void free_hot_cold_page(struct page *page, int cold)
 	int migratetype;
 	int wasMlocked = __TestClearPageMlocked(page);
 
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	{
+		void *caller = __builtin_return_address(0);
+		pages_account(caller, page_address(page), PAGE_SIZE, -1);
+	}
+#endif
+
 	if (!free_pages_prepare(page, 0))
 		return;
 
 	migratetype = get_pageblock_migratetype(page);
 	set_page_private(page, migratetype);
-	local_irq_save(flags);
+	local_lock_irqsave(pa_lock, flags);
 	if (unlikely(wasMlocked))
 		free_page_mlock(page);
 	__count_vm_event(PGFREE);
@@ -1201,12 +1331,19 @@ void free_hot_cold_page(struct page *page, int cold)
 		list_add(&page->lru, &pcp->lists[migratetype]);
 	pcp->count++;
 	if (pcp->count >= pcp->high) {
-		free_pcppages_bulk(zone, pcp->batch, pcp);
+		LIST_HEAD(dst);
+		int count;
+
+		isolate_pcp_pages(pcp->batch, pcp, &dst);
 		pcp->count -= pcp->batch;
+		count = pcp->batch;
+		local_unlock_irqrestore(pa_lock, flags);
+		free_pcppages_bulk(zone, count, &dst);
+		return;
 	}
 
 out:
-	local_irq_restore(flags);
+	local_unlock_irqrestore(pa_lock, flags);
 }
 
 /*
@@ -1220,6 +1357,9 @@ out:
 void split_page(struct page *page, unsigned int order)
 {
 	int i;
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	void *caller;
+#endif
 
 	VM_BUG_ON(PageCompound(page));
 	VM_BUG_ON(!page_count(page));
@@ -1233,8 +1373,21 @@ void split_page(struct page *page, unsigned int order)
 		split_page(virt_to_page(page[0].shadow), order);
 #endif
 
-	for (i = 1; i < (1 << order); i++)
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	/*
+	 * Unset pageblock info in page account and
+	 * update it for each page as pageblock is splitted.
+	 */
+	pages_account_remove_caller((unsigned long)page_address(page));
+	caller = __builtin_return_address(0);
+	pages_account(caller, page_address(page), PAGE_SIZE, PAGE_SIZE);
+#endif
+	for (i = 1; i < (1 << order); i++) {
 		set_page_refcounted(page + i);
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+		pages_account(caller, page_address(page + i), PAGE_SIZE, PAGE_SIZE);
+#endif
+	}
 }
 
 /*
@@ -1301,7 +1454,7 @@ again:
 		struct per_cpu_pages *pcp;
 		struct list_head *list;
 
-		local_irq_save(flags);
+		local_lock_irqsave(pa_lock, flags);
 		pcp = &this_cpu_ptr(zone->pageset)->pcp;
 		list = &pcp->lists[migratetype];
 		if (list_empty(list)) {
@@ -1333,17 +1486,19 @@ again:
 			 */
 			WARN_ON_ONCE(order > 1);
 		}
-		spin_lock_irqsave(&zone->lock, flags);
+		local_spin_lock_irqsave(pa_lock, &zone->lock, flags);
 		page = __rmqueue(zone, order, migratetype);
-		spin_unlock(&zone->lock);
-		if (!page)
+		if (!page) {
+			spin_unlock(&zone->lock);
 			goto failed;
+		}
 		__mod_zone_page_state(zone, NR_FREE_PAGES, -(1 << order));
+		spin_unlock(&zone->lock);
 	}
 
 	__count_zone_vm_events(PGALLOC, zone, 1 << order);
 	zone_statistics(preferred_zone, zone, gfp_flags);
-	local_irq_restore(flags);
+	local_unlock_irqrestore(pa_lock, flags);
 
 	VM_BUG_ON(bad_range(zone, page));
 	if (prep_new_page(page, order, gfp_flags))
@@ -1351,7 +1506,7 @@ again:
 	return page;
 
 failed:
-	local_irq_restore(flags);
+	local_unlock_irqrestore(pa_lock, flags);
 	return NULL;
 }
 
@@ -1468,7 +1623,8 @@ static inline int should_fail_alloc_page(gfp_t gfp_mask, unsigned int order)
  * of the allocation.
  */
 static bool __zone_watermark_ok(struct zone *z, int order, unsigned long mark,
-		      int classzone_idx, int alloc_flags, long free_pages)
+		      int classzone_idx, int alloc_flags, long free_pages,
+		      int reclaim)
 {
 	/* free_pages my go negative - that's OK */
 	long min = mark;
@@ -1482,6 +1638,11 @@ static bool __zone_watermark_ok(struct zone *z, int order, unsigned long mark,
 
 	if (free_pages <= min + z->lowmem_reserve[classzone_idx])
 		return false;
+#ifdef CONFIG_EJ
+	if (!watermark_chk_high_order && !reclaim) {
+		return true;
+	}
+#endif /* CONFIG_EJ */
 	for (o = 0; o < order; o++) {
 		/* At the next order, this order's pages become unavailable */
 		free_pages -= z->free_area[o].nr_free << o;
@@ -1499,7 +1660,7 @@ bool zone_watermark_ok(struct zone *z, int order, unsigned long mark,
 		      int classzone_idx, int alloc_flags)
 {
 	return __zone_watermark_ok(z, order, mark, classzone_idx, alloc_flags,
-					zone_page_state(z, NR_FREE_PAGES));
+				   zone_page_state(z, NR_FREE_PAGES), 0);
 }
 
 bool zone_watermark_ok_safe(struct zone *z, int order, unsigned long mark,
@@ -1511,7 +1672,7 @@ bool zone_watermark_ok_safe(struct zone *z, int order, unsigned long mark,
 		free_pages = zone_page_state_snapshot(z, NR_FREE_PAGES);
 
 	return __zone_watermark_ok(z, order, mark, classzone_idx, alloc_flags,
-								free_pages);
+				   free_pages, 1);
 }
 
 #ifdef CONFIG_NUMA
@@ -1796,12 +1957,14 @@ void warn_alloc_failed(gfp_t gfp_mask, int order, const char *fmt, ...)
 		va_end(args);
 	}
 
-	pr_warning("%s: page allocation failure: order:%d, mode:0x%x\n",
+	pr_warning("%s:page alloc fail:order:%d,mode:0x%x\n",
 		   current->comm, order, gfp_mask);
 
+	if (enable_backtrace) {
 	dump_stack();
 	if (!should_suppress_show_mem())
 		show_mem(filter);
+	}
 }
 
 static inline int
@@ -1897,13 +2060,19 @@ static struct page *
 __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 	struct zonelist *zonelist, enum zone_type high_zoneidx,
 	nodemask_t *nodemask, int alloc_flags, struct zone *preferred_zone,
-	int migratetype, unsigned long *did_some_progress,
-	bool sync_migration)
+	int migratetype, bool sync_migration,
+	bool *deferred_compaction,
+	unsigned long *did_some_progress)
 {
 	struct page *page;
 
-	if (!order || compaction_deferred(preferred_zone))
+	if (!order)
 		return NULL;
+
+	if (compaction_deferred(preferred_zone)) {
+		*deferred_compaction = true;
+		return NULL;
+	}
 
 	current->flags |= PF_MEMALLOC;
 	*did_some_progress = try_to_compact_pages(zonelist, order, gfp_mask,
@@ -1912,8 +2081,8 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 	if (*did_some_progress != COMPACT_SKIPPED) {
 
 		/* Page migration frees to the PCP lists but we want merging */
-		drain_pages(get_cpu());
-		put_cpu();
+		drain_pages(get_cpu_light());
+		put_cpu_light();
 
 		page = get_page_from_freelist(gfp_mask, nodemask,
 				order, zonelist, high_zoneidx,
@@ -1932,7 +2101,13 @@ __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 		 * but not enough to satisfy watermarks.
 		 */
 		count_vm_event(COMPACTFAIL);
-		defer_compaction(preferred_zone);
+
+		/*
+		 * As async compaction considers a subset of pageblocks, only
+		 * defer if the failure was a sync compaction failure.
+		 */
+		if (sync_migration)
+			defer_compaction(preferred_zone);
 
 		cond_resched();
 	}
@@ -1944,8 +2119,9 @@ static inline struct page *
 __alloc_pages_direct_compact(gfp_t gfp_mask, unsigned int order,
 	struct zonelist *zonelist, enum zone_type high_zoneidx,
 	nodemask_t *nodemask, int alloc_flags, struct zone *preferred_zone,
-	int migratetype, unsigned long *did_some_progress,
-	bool sync_migration)
+	int migratetype, bool sync_migration,
+	bool *deferred_compaction,
+	unsigned long *did_some_progress)
 {
 	return NULL;
 }
@@ -2095,6 +2271,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
 	unsigned long pages_reclaimed = 0;
 	unsigned long did_some_progress;
 	bool sync_migration = false;
+	bool deferred_compaction = false;
 
 	/*
 	 * In the slowpath, we sanity check order to avoid ever trying to
@@ -2175,11 +2352,21 @@ rebalance:
 					zonelist, high_zoneidx,
 					nodemask,
 					alloc_flags, preferred_zone,
-					migratetype, &did_some_progress,
-					sync_migration);
+					migratetype, sync_migration,
+					&deferred_compaction,
+					&did_some_progress);
 	if (page)
 		goto got_pg;
 	sync_migration = true;
+
+	/*
+	 * If compaction is deferred for high-order allocations, it is because
+	 * sync compaction recently failed. In this is the case and the caller
+	 * has requested the system not be heavily disrupted, fail the
+	 * allocation now instead of entering direct reclaim
+	 */
+	if (deferred_compaction && (gfp_mask & __GFP_NO_KSWAPD))
+		goto nopage;
 
 	/* Try direct reclaim and then allocating */
 	page = __alloc_pages_direct_reclaim(gfp_mask, order,
@@ -2243,8 +2430,9 @@ rebalance:
 					zonelist, high_zoneidx,
 					nodemask,
 					alloc_flags, preferred_zone,
-					migratetype, &did_some_progress,
-					sync_migration);
+					migratetype, sync_migration,
+					&deferred_compaction,
+					&did_some_progress);
 		if (page)
 			goto got_pg;
 	}
@@ -2268,8 +2456,9 @@ __alloc_pages_nodemask(gfp_t gfp_mask, unsigned int order,
 {
 	enum zone_type high_zoneidx = gfp_zone(gfp_mask);
 	struct zone *preferred_zone;
-	struct page *page;
+	struct page *page = NULL;
 	int migratetype = allocflags_to_migratetype(gfp_mask);
+	unsigned int cpuset_mems_cookie;
 
 	gfp_mask &= gfp_allowed_mask;
 
@@ -2288,15 +2477,15 @@ __alloc_pages_nodemask(gfp_t gfp_mask, unsigned int order,
 	if (unlikely(!zonelist->_zonerefs->zone))
 		return NULL;
 
-	get_mems_allowed();
+retry_cpuset:
+	cpuset_mems_cookie = get_mems_allowed();
+
 	/* The preferred zone is used for statistics later */
 	first_zones_zonelist(zonelist, high_zoneidx,
 				nodemask ? : &cpuset_current_mems_allowed,
 				&preferred_zone);
-	if (!preferred_zone) {
-		put_mems_allowed();
-		return NULL;
-	}
+	if (!preferred_zone)
+		goto out;
 
 	/* First allocation attempt */
 	page = get_page_from_freelist(gfp_mask|__GFP_HARDWALL, nodemask, order,
@@ -2306,9 +2495,44 @@ __alloc_pages_nodemask(gfp_t gfp_mask, unsigned int order,
 		page = __alloc_pages_slowpath(gfp_mask, order,
 				zonelist, high_zoneidx, nodemask,
 				preferred_zone, migratetype);
-	put_mems_allowed();
 
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	{
+		void *caller = __builtin_return_address(0);
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING_DEBUG
+		extern int n_pageacct_actual_alloc;
+		n_pageacct_actual_alloc ++;
+#endif
+
+#if !defined(CONFIG_NUMA)
+		if (caller < &__get_free_pages_start ||
+		    caller > &__get_free_pages_end) {
+			if(page)
+				pages_account(caller, page_address(page), PAGE_SIZE<<order, PAGE_SIZE<<order);
+		}
+#else
+		if (caller < &alloc_pages_current_start ||
+		    caller > &alloc_pages_current_end) {
+			if(page)
+				pages_account(caller, page_address(page), PAGE_SIZE<<order, PAGE_SIZE<<order);
+		}
+#endif
+	}
+#endif
+	trace_thread_rss_alloc(PAGE_SIZE << order, gfp_mask);
+	trace_page_alloc(page, order);
 	trace_mm_page_alloc(page, order, gfp_mask, migratetype);
+
+out:
+	/*
+	 * When updating a task's mems_allowed, it is possible to race with
+	 * parallel threads in such a way that an allocation can fail while
+	 * the mask is being updated. If a page allocation is about to fail,
+	 * check if the cpuset changed during allocation and if so, retry.
+	 */
+	if (unlikely(!put_mems_allowed(cpuset_mems_cookie) && !page))
+		goto retry_cpuset;
+
 	return page;
 }
 EXPORT_SYMBOL(__alloc_pages_nodemask);
@@ -2319,6 +2543,10 @@ EXPORT_SYMBOL(__alloc_pages_nodemask);
 unsigned long __get_free_pages(gfp_t gfp_mask, unsigned int order)
 {
 	struct page *page;
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	asm (".global __get_free_pages_start");
+	asm ("__get_free_pages_start:");
+#endif
 
 	/*
 	 * __get_free_pages() returns a 32-bit address, which cannot represent
@@ -2327,8 +2555,18 @@ unsigned long __get_free_pages(gfp_t gfp_mask, unsigned int order)
 	VM_BUG_ON((gfp_mask & __GFP_HIGHMEM) != 0);
 
 	page = alloc_pages(gfp_mask, order);
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	asm (".global __get_free_pages_end");
+	asm ("__get_free_pages_end:");
+#endif
 	if (!page)
 		return 0;
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	{
+		void *caller = __builtin_return_address(0);
+		pages_account(caller, page_address(page), PAGE_SIZE<<order, PAGE_SIZE<<order);
+	}
+#endif
 	return (unsigned long) page_address(page);
 }
 EXPORT_SYMBOL(__get_free_pages);
@@ -2345,6 +2583,9 @@ void __pagevec_free(struct pagevec *pvec)
 
 	while (--i >= 0) {
 		trace_mm_pagevec_free(pvec->pages[i], pvec->cold);
+#ifdef CONFIG_PAGECACHE_PREALLOC
+		__ClearPageNotOnCache(pvec->pages[i]);
+#endif
 		free_hot_cold_page(pvec->pages[i], pvec->cold);
 	}
 }
@@ -2532,13 +2773,15 @@ void si_meminfo_node(struct sysinfo *val, int nid)
 bool skip_free_areas_node(unsigned int flags, int nid)
 {
 	bool ret = false;
+	unsigned int cpuset_mems_cookie;
 
 	if (!(flags & SHOW_MEM_FILTER_NODES))
 		goto out;
 
-	get_mems_allowed();
-	ret = !node_isset(nid, cpuset_current_mems_allowed);
-	put_mems_allowed();
+	do {
+		cpuset_mems_cookie = get_mems_allowed();
+		ret = !node_isset(nid, cpuset_current_mems_allowed);
+	} while (!put_mems_allowed(cpuset_mems_cookie));
 out:
 	return ret;
 }
@@ -2652,14 +2895,16 @@ void show_free_areas(unsigned int filter)
 			K(zone_page_state(zone, NR_SHMEM)),
 			K(zone_page_state(zone, NR_SLAB_RECLAIMABLE)),
 			K(zone_page_state(zone, NR_SLAB_UNRECLAIMABLE)),
-			zone_page_state(zone, NR_KERNEL_STACK) *
-				THREAD_SIZE / 1024,
+			((zone_page_state(zone, NR_KERNEL_STACK) - 
+				get_alt_stack_count()) *
+				DEF_STACK_SIZE / 1024) +
+				(alt_stack_pool_end-alt_stack_pool_start)/1024,
 			K(zone_page_state(zone, NR_PAGETABLE)),
 			K(zone_page_state(zone, NR_UNSTABLE_NFS)),
 			K(zone_page_state(zone, NR_BOUNCE)),
 			K(zone_page_state(zone, NR_WRITEBACK_TEMP)),
 			zone->pages_scanned,
-			(zone->all_unreclaimable ? "yes" : "no")
+		       (zone_reclaimable(zone) ? "yes" : "no")
 			);
 		printk("lowmem_reserve[]:");
 		for (i = 0; i < MAX_NR_ZONES; i++)
@@ -2691,7 +2936,11 @@ void show_free_areas(unsigned int filter)
 	show_swap_cache_info();
 }
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+void zoneref_set_zone(struct zone *zone, struct zoneref *zoneref)
+#else
 static void zoneref_set_zone(struct zone *zone, struct zoneref *zoneref)
+#endif
 {
 	zoneref->zone = zone;
 	zoneref->zone_idx = zone_idx(zone);
@@ -3269,6 +3518,39 @@ void __ref build_all_zonelists(void *data)
 		/* cpuset refresh routine should be here */
 	}
 	vm_total_pages = nr_free_pagecache_pages();
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+	/* If section group is enabled, enable page mobility by default. If
+	 * don't do so, Something strange will happen. For example: When a
+	 * new zone is created by hotplugging a secgrp, whether mobility is
+	 * enabled or not is decided by the number of vm_total_pages before
+	 * this node is added.
+	 *
+	 * eg.:
+	 *
+	 *   mem                = 16M = 4k pages
+	 *   secgrp1            = 16M = 4k pages
+	 *   secgrp2            = 16M = 4k pages
+	 *   pageblock_nr_pages = 1k
+	 *   MIGRATE_TYPES      = 5
+	 *
+	 * When secgrp1 is added,
+	 *
+	 *   vm_total_pages ~= 4k < pageblock_nr_pages * MIGRATE_TYPES = 5k.
+	 *
+	 * So at this time, mobility will be disabled, and all pages of
+	 * secgrp1 will be made of type Unmovable.
+	 * After this zone is added,
+	 *
+	 *   vm_total_pages ~= 8k > pageblock_nr_pages * MIGRATE_TYPES = 5k.
+	 *
+	 * When secgrp2 is added, mobility will be enabled, and all pages
+	 * of secgrp2 will be of type Movable.  It will result in 2 zones
+	 * of different migration types. So just make mobility on if
+	 * section group is on. As to bad effect, more experiments are
+	 * needed.
+	 */
+	page_group_by_mobility_disabled = 0;
+#else
 	/*
 	 * Disable grouping by mobility if the number of pages in the
 	 * system is too low to allow the mechanism to work. It would be
@@ -3280,7 +3562,17 @@ void __ref build_all_zonelists(void *data)
 		page_group_by_mobility_disabled = 1;
 	else
 		page_group_by_mobility_disabled = 0;
+#endif
 
+#ifndef CONFIG_SNSC_MEMPLUG_VERBOSE
+	/*
+	 * If SNSC_MEMPLUG_VERBOSE == n, except in booting state, do not
+	 * show the following message, which will be printed during
+	 * onlining pages to make a new node.
+	 */
+	if (system_state == SYSTEM_RUNNING)
+		return;
+#endif
 	printk("Built %i zonelists in %s order, mobility grouping %s.  "
 		"Total pages: %ld\n",
 			nr_online_nodes,
@@ -3360,6 +3652,22 @@ static inline unsigned long wait_table_bits(unsigned long size)
 
 #define LONG_ALIGN(x) (((x)+(sizeof(long))-1)&~((sizeof(long))-1))
 
+#ifdef CONFIG_MEMORY_HOTPLUG
+
+extern int is_nid_in_sec_grp(unsigned long nid);
+
+/* To check whether nid is a hotplugged node's nid. */
+static int is_hotplug_nid(unsigned long nid)
+{
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+	return is_nid_in_sec_grp(nid);
+#else
+	return (MEM_HOTPLUG_NID == nid);
+#endif
+}
+
+#endif
+
 /*
  * Check if a pageblock contains reserved pages
  */
@@ -3418,25 +3726,39 @@ static void setup_zone_migrate_reserve(struct zone *zone)
 		if (page_to_nid(page) != zone_to_nid(zone))
 			continue;
 
-		/* Blocks with reserved pages will never free, skip them. */
-		block_end_pfn = min(pfn + pageblock_nr_pages, end_pfn);
-		if (pageblock_is_reserved(pfn, block_end_pfn))
-			continue;
-
 		block_migratetype = get_pageblock_migratetype(page);
 
-		/* If this block is reserved, account for it */
-		if (reserve > 0 && block_migratetype == MIGRATE_RESERVE) {
-			reserve--;
-			continue;
-		}
+		/* Only test what is necessary when the reserves are not met */
+		if (reserve > 0) {
+			/*
+			 * Blocks with reserved pages will never free, skip
+			 * them.
+			 */
+			block_end_pfn = min(pfn + pageblock_nr_pages, end_pfn);
+			if (pageblock_is_reserved(pfn, block_end_pfn))
+				continue;
 
-		/* Suitable for reserving if this block is movable */
-		if (reserve > 0 && block_migratetype == MIGRATE_MOVABLE) {
-			set_pageblock_migratetype(page, MIGRATE_RESERVE);
-			move_freepages_block(zone, page, MIGRATE_RESERVE);
-			reserve--;
-			continue;
+			/* If this block is reserved, account for it */
+			if (block_migratetype == MIGRATE_RESERVE) {
+				reserve--;
+				continue;
+			}
+
+			/* Suitable for reserving if this block is movable */
+			if (block_migratetype == MIGRATE_MOVABLE) {
+#ifdef CONFIG_MEMORY_HOTPLUG
+			/* No reserved pages for hot-plugged area, in order
+			to remove them completely. */
+			if (is_hotplug_nid(page_to_nid(page)))
+				continue;
+#endif
+				set_pageblock_migratetype(page,
+							MIGRATE_RESERVE);
+				move_freepages_block(zone, page,
+							MIGRATE_RESERVE);
+				reserve--;
+				continue;
+			}
 		}
 
 		/*
@@ -3613,7 +3935,14 @@ static void setup_zone_pageset(struct zone *zone)
 {
 	int cpu;
 
-	zone->pageset = alloc_percpu(struct per_cpu_pageset);
+	/*
+	 * Allocate zone->pageset only once and reuse the same
+	 * for every online.During add_memory(), all zones pageset
+	 * is initialized to boot_pageset. Compare with it to
+	 * allocate a new pageset.
+	 */
+	if (zone->pageset == &boot_pageset)
+		zone->pageset = alloc_percpu(struct per_cpu_pageset);
 
 	for_each_possible_cpu(cpu) {
 		struct per_cpu_pageset *pcp = per_cpu_ptr(zone->pageset, cpu);
@@ -3691,21 +4020,27 @@ static int __zone_pcp_update(void *data)
 	for_each_possible_cpu(cpu) {
 		struct per_cpu_pageset *pset;
 		struct per_cpu_pages *pcp;
+		LIST_HEAD(dst);
 
 		pset = per_cpu_ptr(zone->pageset, cpu);
 		pcp = &pset->pcp;
 
-		local_irq_save(flags);
-		free_pcppages_bulk(zone, pcp->count, pcp);
+		cpu_lock_irqsave(cpu, flags);
+		isolate_pcp_pages(pcp->count, pcp, &dst);
+		free_pcppages_bulk(zone, pcp->count, &dst);
 		setup_pageset(pset, batch);
-		local_irq_restore(flags);
+		cpu_unlock_irqrestore(cpu, flags);
 	}
 	return 0;
 }
 
 void zone_pcp_update(struct zone *zone)
 {
+#ifndef CONFIG_PREEMPT_RT_FULL
 	stop_machine(__zone_pcp_update, zone, NULL);
+#else
+	__zone_pcp_update(zone);
+#endif
 }
 
 static __meminit void zone_pcp_init(struct zone *zone)
@@ -4097,6 +4432,9 @@ unsigned long __meminit __absent_pages_in_range(int nid,
 	int i = 0;
 	unsigned long prev_end_pfn = 0, hole_pages = 0;
 	unsigned long start_pfn;
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	extern unsigned long ext_reserved_size(unsigned long, unsigned long);
+#endif
 
 	/* Find the end_pfn of the first active range of pfns in the node */
 	i = first_active_region_index_in_nid(nid);
@@ -4132,6 +4470,10 @@ unsigned long __meminit __absent_pages_in_range(int nid,
 	if (range_end_pfn > prev_end_pfn)
 		hole_pages += range_end_pfn -
 				max(range_start_pfn, prev_end_pfn);
+
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	hole_pages += ext_reserved_size(range_start_pfn, range_end_pfn);
+#endif /* CONFIG_SNSC_MEMORY_RESERVE_SUPPORT */
 
 	return hole_pages;
 }
@@ -4218,10 +4560,11 @@ static void __meminit calculate_node_totalpages(struct pglist_data *pgdat,
  * round what is now in bits to nearest long in bits, then return it in
  * bytes.
  */
-static unsigned long __init usemap_size(unsigned long zonesize)
+static unsigned long __init usemap_size(unsigned long zone_start_pfn, unsigned long zonesize)
 {
 	unsigned long usemapsize;
 
+	zonesize += zone_start_pfn & (pageblock_nr_pages-1);
 	usemapsize = roundup(zonesize, pageblock_nr_pages);
 	usemapsize = usemapsize >> pageblock_order;
 	usemapsize *= NR_PAGEBLOCK_BITS;
@@ -4231,17 +4574,19 @@ static unsigned long __init usemap_size(unsigned long zonesize)
 }
 
 static void __init setup_usemap(struct pglist_data *pgdat,
-				struct zone *zone, unsigned long zonesize)
+				struct zone *zone,
+				unsigned long zone_start_pfn,
+				unsigned long zonesize)
 {
-	unsigned long usemapsize = usemap_size(zonesize);
+	unsigned long usemapsize = usemap_size(zone_start_pfn, zonesize);
 	zone->pageblock_flags = NULL;
 	if (usemapsize)
 		zone->pageblock_flags = alloc_bootmem_node_nopanic(pgdat,
 								   usemapsize);
 }
 #else
-static inline void setup_usemap(struct pglist_data *pgdat,
-				struct zone *zone, unsigned long zonesize) {}
+static inline void setup_usemap(struct pglist_data *pgdat, struct zone *zone,
+				unsigned long zone_start_pfn, unsigned long zonesize) {}
 #endif /* CONFIG_SPARSEMEM */
 
 #ifdef CONFIG_HUGETLB_PAGE_SIZE_VARIABLE
@@ -4369,7 +4714,7 @@ static void __paginginit free_area_init_core(struct pglist_data *pgdat,
 			continue;
 
 		set_pageblock_order(pageblock_default_order());
-		setup_usemap(pgdat, zone, size);
+		setup_usemap(pgdat, zone, zone_start_pfn, size);
 		ret = init_currently_empty_zone(zone, zone_start_pfn,
 						size, MEMMAP_EARLY);
 		BUG_ON(ret);
@@ -4471,8 +4816,13 @@ static inline void setup_nr_node_ids(void)
  * the memory is not freed by the bootmem allocator. If possible
  * the range being registered will be merged with existing ranges.
  */
+#ifdef CONFIG_SNSC_MEMPLUG
+void __meminit add_active_range(unsigned int nid, unsigned long start_pfn,
+						unsigned long end_pfn)
+#else
 void __init add_active_range(unsigned int nid, unsigned long start_pfn,
 						unsigned long end_pfn)
+#endif
 {
 	int i;
 
@@ -5010,6 +5360,7 @@ static int page_alloc_cpu_notify(struct notifier_block *self,
 void __init page_alloc_init(void)
 {
 	hotcpu_notifier(page_alloc_cpu_notify, 0);
+	local_irq_lock_init(pa_lock);
 }
 
 /*
@@ -5135,8 +5486,17 @@ void setup_per_zone_wmarks(void)
 			zone->watermark[WMARK_MIN] = tmp;
 		}
 
+#ifdef CONFIG_EJ
+		if (0 < wmark_lo_kb  &&  wmark_lo_kb < wmark_hi_kb) {
+			zone->watermark[WMARK_LOW]  = KB_TO_PAGE(wmark_lo_kb);
+			zone->watermark[WMARK_HIGH] = KB_TO_PAGE(wmark_hi_kb);
+		} else {
+#endif /* CONFIG_EJ */
 		zone->watermark[WMARK_LOW]  = min_wmark_pages(zone) + (tmp >> 2);
 		zone->watermark[WMARK_HIGH] = min_wmark_pages(zone) + (tmp >> 1);
+#ifdef CONFIG_EJ
+		}
+#endif /* CONFIG_EJ */
 		setup_zone_migrate_reserve(zone);
 		spin_unlock_irqrestore(&zone->lock, flags);
 	}
@@ -5214,11 +5574,15 @@ static void __meminit setup_per_zone_inactive_ratio(void)
  */
 int __meminit init_per_zone_wmark_min(void)
 {
+	if (set_min_free_kb) {
+		min_free_kbytes = set_min_free_kb;
+	} else {
 	unsigned long lowmem_kbytes;
 
 	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
 
 	min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
+	}
 	if (min_free_kbytes < 128)
 		min_free_kbytes = 128;
 	if (min_free_kbytes > 65536)
@@ -5446,7 +5810,7 @@ static inline int pfn_to_bitidx(struct zone *zone, unsigned long pfn)
 	pfn &= (PAGES_PER_SECTION-1);
 	return (pfn >> pageblock_order) * NR_PAGEBLOCK_BITS;
 #else
-	pfn = pfn - zone->zone_start_pfn;
+	pfn = pfn - round_down(zone->zone_start_pfn, pageblock_nr_pages);
 	return (pfn >> pageblock_order) * NR_PAGEBLOCK_BITS;
 #endif /* CONFIG_SPARSEMEM */
 }
@@ -5650,6 +6014,11 @@ out:
 }
 
 #ifdef CONFIG_MEMORY_HOTREMOVE
+
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+extern int is_ext_reserved_area(unsigned long phys);
+#endif
+
 /*
  * All pages in the range must be isolated before calling this.
  */
@@ -5675,6 +6044,12 @@ __offline_isolated_pages(unsigned long start_pfn, unsigned long end_pfn)
 			pfn++;
 			continue;
 		}
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+		if (is_ext_reserved_area(pfn << PAGE_SHIFT)) {
+			pfn++;
+			continue;
+		}
+#endif
 		page = pfn_to_page(pfn);
 		BUG_ON(page_count(page));
 		BUG_ON(!PageBuddy(page));
@@ -5688,8 +6063,15 @@ __offline_isolated_pages(unsigned long start_pfn, unsigned long end_pfn)
 		zone->free_area[order].nr_free--;
 		__mod_zone_page_state(zone, NR_FREE_PAGES,
 				      - (1UL << order));
-		for (i = 0; i < (1 << order); i++)
+#ifdef CONFIG_SNSC_KEEP_OFFLINED_PAGES_REFERENCED
+		for (i = 0; i < (1 << order); i++) {
 			SetPageReserved((page+i));
+			set_page_refcounted(page+i);
+		}
+#else
+		for (i = 0; i < (1 << order); i++)
+ 			SetPageReserved((page+i));
+#endif
 		pfn += (1 << order);
 	}
 	spin_unlock_irqrestore(&zone->lock, flags);

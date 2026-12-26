@@ -1,3 +1,4 @@
+/* 2012-08-30: File changed by Sony Corporation */
 /*
  * Procedures for maintaining information about logical memory blocks.
  *
@@ -19,6 +20,7 @@
 #include <linux/debugfs.h>
 #include <linux/seq_file.h>
 #include <linux/memblock.h>
+#include <asm/setup.h>
 
 struct memblock memblock __initdata_memblock;
 
@@ -460,8 +462,66 @@ static long __init_memblock __memblock_remove(struct memblock_type *type,
 	return 0;
 }
 
+#ifdef CONFIG_SNSC_FB_WORKAROUND
+
+void shift_each_bank_to_next(int i)
+{
+	int j =  meminfo.nr_banks;
+	for (; j > i ; j--)
+		memcpy(&meminfo.bank[j+1], &meminfo.bank[j], sizeof(struct membank));
+
+}
+
+void split_bank(int i, phys_addr_t base, phys_addr_t end)
+{
+
+	unsigned long size = meminfo.bank[i].start + meminfo.bank[i].size;
+
+	memcpy(&meminfo.bank[i+1], &meminfo.bank[i], sizeof(struct membank));
+	meminfo.bank[i+1].start = end;
+	meminfo.bank[i+1].size = size - end;
+	meminfo.bank[i].size = base - meminfo.bank[i].start;
+}
+#endif
+
 long __init_memblock memblock_remove(phys_addr_t base, phys_addr_t size)
 {
+#ifdef CONFIG_SNSC_FB_WORKAROUND
+	int i;
+	phys_addr_t meminfo_start = 0, meminfo_end = 0, cur_base, cur_end;
+	cur_base = base;
+	cur_end = base + size;
+	for (i = 0; i < meminfo.nr_banks; i++) {
+		meminfo_start = meminfo.bank[i].start;
+		meminfo_end = 	meminfo.bank[i].start + meminfo.bank[i].size;
+
+		if ((cur_base >= meminfo_start) && (cur_base < meminfo_end)){
+			if((cur_base == meminfo_start) && (cur_end >= meminfo_end)){
+				meminfo.bank[i].size = 0;
+				if(cur_end > meminfo_end)
+					cur_base = meminfo_end + 1;
+			}
+			else if (cur_base == meminfo_start)
+				meminfo.bank[i].start += size ;
+			else if (cur_end == meminfo_end)
+				meminfo.bank[i].size -= size;
+			else{
+				/*
+				 * WARNING!!! This dreadful case is not tested yet becuase during testing
+				 * kernel does not generate address such that control can come to this
+				 * case.
+				 */
+				if(meminfo.nr_banks == NR_BANKS || i == NR_BANKS)
+					panic("Please increase the size of NR_BANKS in arch/arm/include/asm/setup.h\n");
+				shift_each_bank_to_next(i);
+				split_bank(i, cur_base, cur_end);
+
+			}
+		}
+
+	}
+#endif
+
 	return __memblock_remove(&memblock.memory, base, size);
 }
 

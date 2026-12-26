@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * include/linux/mfd/wm8994/pdata.h -- Platform data for WM8994
  *

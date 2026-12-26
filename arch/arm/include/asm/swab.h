@@ -1,3 +1,4 @@
+/* 2009-11-26: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/byteorder.h
  *
@@ -44,7 +45,7 @@ static inline __attribute_const__ __u32 __arch_swab32(__u32 x)
 {
 	__u32 t;
 
-#ifndef __thumb__
+#if !defined(__thumb__) && !defined(__ARMCC_VERSION)
 	if (!__builtin_constant_p(x)) {
 		/*
 		 * The compiler needs a bit of a hint here to always do the

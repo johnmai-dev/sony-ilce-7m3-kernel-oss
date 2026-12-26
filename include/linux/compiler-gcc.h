@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef __LINUX_COMPILER_H
 #error "Please don't include <linux/compiler-gcc.h> directly, include <linux/compiler.h> instead."
 #endif
@@ -41,15 +42,26 @@
 #define __must_be_array(a) BUILD_BUG_ON_ZERO(__same_type((a), &(a)[0]))
 #endif
 
+#ifdef CONFIG_MEASURE_INLINES
+#define SHOWINLINE __attribute__((deprecated))
+#else
+#define SHOWINLINE
+#endif
+
 /*
  * Force always-inline if the user requests it so via the .config,
  * or if gcc is too old:
  */
 #if !defined(CONFIG_ARCH_SUPPORTS_OPTIMIZED_INLINING) || \
     !defined(CONFIG_OPTIMIZE_INLINING) || (__GNUC__ < 4)
-# define inline		inline		__attribute__((always_inline))
-# define __inline__	__inline__	__attribute__((always_inline))
-# define __inline	__inline	__attribute__((always_inline))
+# define inline		inline		 __attribute__((always_inline)) SHOWINLINE
+# define __inline__	 __inline__	 __attribute__((always_inline)) SHOWINLINE
+# define __inline	 __inline	 __attribute__((always_inline)) SHOWINLINE
+#else
+/* A lot of inline functions can cause havoc with function tracing */
+# define inline		inline		notrace
+# define __inline__	__inline__	notrace
+# define __inline	__inline	notrace
 #endif
 
 #define __deprecated			__attribute__((deprecated))

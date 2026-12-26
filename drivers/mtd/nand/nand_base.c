@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  drivers/mtd/nand.c
  *
@@ -338,7 +339,11 @@ static int nand_verify_buf16(struct mtd_info *mtd, const uint8_t *buf, int len)
  *
  * Check, if the block is bad.
  */
+#ifdef CONFIG_ARCH_NE1
+int nand_block_bad(struct mtd_info *mtd, loff_t ofs, int getchip)
+#else
 static int nand_block_bad(struct mtd_info *mtd, loff_t ofs, int getchip)
+#endif
 {
 	int page, chipnr, res = 0;
 	struct nand_chip *chip = mtd->priv;
@@ -358,6 +363,15 @@ static int nand_block_bad(struct mtd_info *mtd, loff_t ofs, int getchip)
 		chip->select_chip(mtd, chipnr);
 	}
 
+#ifdef CONFIG_ARCH_NE1
+	chip->cmdfunc(mtd, NAND_CMD_READOOB, chip->badblockpos & 0xFE,
+		      page & chip->pagemask);
+	bad = cpu_to_le16(chip->read_word(mtd));
+	if (chip->badblockpos & 0x1)
+		bad >>= 8;
+	if ((bad & 0xFF) != 0xff)
+		res = 1;
+#else
 	if (chip->options & NAND_BUSWIDTH_16) {
 		chip->cmdfunc(mtd, NAND_CMD_READOOB, chip->badblockpos & 0xFE,
 			      page);
@@ -375,6 +389,7 @@ static int nand_block_bad(struct mtd_info *mtd, loff_t ofs, int getchip)
 		res = bad != 0xFF;
 	else
 		res = hweight8(bad) < chip->badblockbits;
+#endif
 
 	if (getchip)
 		nand_release_device(mtd);
@@ -390,7 +405,11 @@ static int nand_block_bad(struct mtd_info *mtd, loff_t ofs, int getchip)
  * This is the default implementation, which can be overridden by
  * a hardware specific driver.
 */
+#ifdef CONFIG_ARCH_NE1
+int nand_default_block_markbad(struct mtd_info *mtd, loff_t ofs)
+#else
 static int nand_default_block_markbad(struct mtd_info *mtd, loff_t ofs)
+#endif
 {
 	struct nand_chip *chip = mtd->priv;
 	uint8_t buf[2] = { 0, 0 };
@@ -450,6 +469,9 @@ static int nand_default_block_markbad(struct mtd_info *mtd, loff_t ofs)
  */
 static int nand_check_wp(struct mtd_info *mtd)
 {
+#ifdef CONFIG_ARCH_NE1
+	return 0;
+#else
 	struct nand_chip *chip = mtd->priv;
 
 	/* broken xD cards report WP despite being writable */
@@ -459,6 +481,7 @@ static int nand_check_wp(struct mtd_info *mtd)
 	/* Check the WP bit */
 	chip->cmdfunc(mtd, NAND_CMD_STATUS, -1, -1);
 	return (chip->read_byte(mtd) & NAND_STATUS_WP) ? 0 : 1;
+#endif
 }
 
 /**

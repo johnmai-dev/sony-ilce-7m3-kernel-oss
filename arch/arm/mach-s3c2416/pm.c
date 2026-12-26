@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /* linux/arch/arm/mach-s3c2416/pm.c
  *
  * Copyright (c) 2010 Samsung Electronics Co., Ltd.
@@ -35,6 +36,8 @@ static void s3c2416_cpu_suspend(void)
 	__raw_writel(0x2BED, S3C2443_PWRMODE);
 
 	s3c2412_sleep_enter();
+
+	panic("sleep resumed to originator?");
 }
 
 static void s3c2416_pm_prepare(void)

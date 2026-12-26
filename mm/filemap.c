@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *	linux/mm/filemap.c
  *
@@ -34,8 +35,19 @@
 #include <linux/hardirq.h> /* for BUG_ON(!in_atomic()) only */
 #include <linux/memcontrol.h>
 #include <linux/mm_inline.h> /* for page_is_file_cache() */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+#include <linux/mempolicy.h>
+#endif
+#include <linux/ssboot.h>
+#ifdef CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY
+#include <asm/delay.h>
+#endif
+#include <trace/filemap.h>
 #include <linux/cleancache.h>
 #include "internal.h"
+#ifdef CONFIG_PAGECACHE_PREALLOC
+#include <linux/dma-mapping.h>
+#endif
 
 /*
  * FIXME: remove all knowledge of the buffer layer from the core VM
@@ -43,6 +55,11 @@
 #include <linux/buffer_head.h> /* for try_to_free_buffers */
 
 #include <asm/mman.h>
+
+DEFINE_TRACE(wait_on_page_start);
+DEFINE_TRACE(wait_on_page_end);
+DEFINE_TRACE(add_to_page_cache);
+DEFINE_TRACE(remove_from_page_cache);
 
 /*
  * Shared mappings implemented 30.11.1994. It's not fully working yet,
@@ -133,6 +150,7 @@ void __delete_from_page_cache(struct page *page)
 	page->mapping = NULL;
 	mapping->nrpages--;
 	__dec_zone_page_state(page, NR_FILE_PAGES);
+	trace_remove_from_page_cache(mapping);
 	if (PageSwapBacked(page))
 		__dec_zone_page_state(page, NR_SHMEM);
 	BUG_ON(page_mapped(page));
@@ -467,6 +485,7 @@ int add_to_page_cache_locked(struct page *page, struct address_space *mapping,
 		if (likely(!error)) {
 			mapping->nrpages++;
 			__inc_zone_page_state(page, NR_FILE_PAGES);
+			trace_add_to_page_cache(mapping, offset);
 			if (PageSwapBacked(page))
 				__inc_zone_page_state(page, NR_SHMEM);
 			spin_unlock_irq(&mapping->tree_lock);
@@ -510,22 +529,119 @@ int add_to_page_cache_lru(struct page *page, struct address_space *mapping,
 EXPORT_SYMBOL_GPL(add_to_page_cache_lru);
 
 #ifdef CONFIG_NUMA
-struct page *__page_cache_alloc(gfp_t gfp)
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+extern struct zonelist *policy_zonelist(gfp_t gfp, struct mempolicy *policy, int nd);
+struct page *__page_cache_alloc_nodeorder(gfp_t gfp, const struct address_space *x)
+{
+	struct mempolicy tmp_mpol;
+	struct mempolicy *pol;
+#ifdef CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY
+	struct page * page;
+	int loop_count = CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY_LOOP_COUNT;
+	int delay = CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY_VALUE;
+#endif
+
+	if (x->open_type == OPENTYPE_RO)
+		gfp |= __GFP_RO_PAGECACHE;
+
+	if (x->nodeorder != NODEORDER_UNKNOWN &&
+	    x->nodeorder != NODEORDER_HAS_NO_FILE_ORDER) {
+		/* This file has a binded nodeorder. */
+		tmp_mpol.mode = MPOL_BIND_ORDER;
+		tmp_mpol.v.nodeorder = x->nodeorder;
+		pol = &tmp_mpol;
+#ifdef CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY
+		page = __alloc_pages(gfp, 0, policy_zonelist(gfp, pol, numa_node_id()));
+		while(loop_count-- > 0)
+			udelay(delay);
+		return page;
+#else
+		return __alloc_pages(gfp, 0, policy_zonelist(gfp, pol, numa_node_id()));
+#endif
+	} else {
+
+#ifdef CONFIG_SNSC_TEST_HEAVY_IO_SIMULATION_USING_DELAY
+		page = __page_cache_alloc(gfp);
+		while(loop_count-- > 0)
+			udelay(delay);
+		return page;
+#else
+		return __page_cache_alloc(gfp);
+#endif
+	}
+}
+EXPORT_SYMBOL(__page_cache_alloc_nodeorder);
+
+#endif
+
+static struct page *___page_cache_alloc(gfp_t gfp)
 {
 	int n;
 	struct page *page;
 
 	if (cpuset_do_page_mem_spread()) {
-		get_mems_allowed();
-		n = cpuset_mem_spread_node();
-		page = alloc_pages_exact_node(n, gfp, 0);
-		put_mems_allowed();
+		unsigned int cpuset_mems_cookie;
+		do {
+			cpuset_mems_cookie = get_mems_allowed();
+			n = cpuset_mem_spread_node();
+			page = alloc_pages_exact_node(n, gfp, 0);
+		} while (!put_mems_allowed(cpuset_mems_cookie) && !page);
+
 		return page;
 	}
 	return alloc_pages(gfp, 0);
 }
-EXPORT_SYMBOL(__page_cache_alloc);
+
+#ifdef CONFIG_PAGECACHE_PREALLOC
+
+static int prealloc_pages = 256;
+module_param_named(prealloc_pages, prealloc_pages, int, S_IRUSR|S_IWUSR);
+
+#define lru_to_page(_head) (list_entry((_head)->prev, struct page, lru))
+
+static LIST_HEAD(list_rsrv_page_cache);
+static DEFINE_MUTEX(lock_lru_page_cache);
+
+struct page *__page_cache_alloc(gfp_t gfp)
+{
+	unsigned long int i;
+	struct page *page, *page_rsrv;
+	gfp_t gfp_mask_rsrv;
+
+	mutex_lock(&lock_lru_page_cache);
+
+	if ( !list_empty(&list_rsrv_page_cache) ) {
+		page = lru_to_page(&list_rsrv_page_cache);
+		list_del(&page->lru);
+	}
+	else {
+		page = ___page_cache_alloc(gfp);
+		__SetPageNotOnCache(page);
+		gfp_mask_rsrv = __GFP_HIGHMEM | __GFP_WAIT | __GFP_COLD | __GFP_NOWARN;
+		for ( i = 0; i < prealloc_pages; i++ ) {
+			page_rsrv = alloc_pages(gfp_mask_rsrv, 0);
+			if ( !page_rsrv )
+				break;
+			list_add(&page_rsrv->lru, &list_rsrv_page_cache);
+			__SetPageNotOnCache(page_rsrv);
+		}
+		dma_dcache_all(0, 0, NULL, dmac_flush_all);
+		outer_flush_all();
+	}
+
+	mutex_unlock(&lock_lru_page_cache);
+
+	return page;
+
+}
+#else
+struct page *__page_cache_alloc(gfp_t gfp)
+{
+	return ___page_cache_alloc(gfp);
+}
 #endif
+#endif
+EXPORT_SYMBOL(__page_cache_alloc);
 
 /*
  * In order to wait for pages to become available there must be
@@ -553,9 +669,11 @@ void wait_on_page_bit(struct page *page, int bit_nr)
 {
 	DEFINE_WAIT_BIT(wait, &page->flags, bit_nr);
 
+	trace_wait_on_page_start(page, bit_nr);
 	if (test_bit(bit_nr, &page->flags))
 		__wait_on_bit(page_waitqueue(page), &wait, sleep_on_page,
 							TASK_UNINTERRUPTIBLE);
+	trace_wait_on_page_end(page, bit_nr);
 }
 EXPORT_SYMBOL(wait_on_page_bit);
 
@@ -779,7 +897,12 @@ struct page *find_or_create_page(struct address_space *mapping,
 repeat:
 	page = find_lock_page(mapping, index);
 	if (!page) {
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+		page =
+			__page_cache_alloc_nodeorder(gfp_mask, mapping);
+#else
 		page = __page_cache_alloc(gfp_mask);
+#endif
 		if (!page)
 			return NULL;
 		/*
@@ -1023,7 +1146,11 @@ grab_cache_page_nowait(struct address_space *mapping, pgoff_t index)
 		page_cache_release(page);
 		return NULL;
 	}
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	page = __page_cache_alloc_nodeorder(mapping_gfp_mask(mapping) & ~__GFP_FS, mapping);
+#else
 	page = __page_cache_alloc(mapping_gfp_mask(mapping) & ~__GFP_FS);
+#endif
 	if (page && add_to_page_cache_lru(page, mapping, index, GFP_NOFS)) {
 		page_cache_release(page);
 		page = NULL;
@@ -1214,6 +1341,8 @@ readpage:
 		ClearPageError(page);
 		/* Start the actual read. The read will unlock the page. */
 		error = mapping->a_ops->readpage(filp, page);
+
+		(void)ssboot_optimizer_record(SSBOOT_OPTEVT_FILE, filp, index);
 
 		if (unlikely(error)) {
 			if (error == AOP_TRUNCATED_PAGE) {
@@ -1551,7 +1680,8 @@ static void do_sync_mmap_readahead(struct vm_area_struct *vma,
 	struct address_space *mapping = file->f_mapping;
 
 	/* If we don't want any read-ahead, don't bother */
-	if (VM_RandomReadHint(vma))
+	if (VM_RandomReadHint(vma) || ssboot_optimizer_is_profiling() ||
+		ssboot_is_rewriting())
 		return;
 	if (!ra->ra_pages)
 		return;
@@ -1596,7 +1726,8 @@ static void do_async_mmap_readahead(struct vm_area_struct *vma,
 	struct address_space *mapping = file->f_mapping;
 
 	/* If we don't want any read-ahead, don't bother */
-	if (VM_RandomReadHint(vma))
+	if (VM_RandomReadHint(vma) || ssboot_optimizer_is_profiling() ||
+		ssboot_is_rewriting())
 		return;
 	if (ra->mmap_miss > 0)
 		ra->mmap_miss--;
@@ -1653,6 +1784,7 @@ retry_find:
 		page = find_get_page(mapping, offset);
 		if (!page)
 			goto no_cached_page;
+		(void)ssboot_optimizer_record(SSBOOT_OPTEVT_FILE, file, offset);
 	}
 
 	if (!lock_page_or_retry(page, vma->vm_mm, vmf->flags)) {
@@ -2023,7 +2155,7 @@ size_t iov_iter_copy_from_user_atomic(struct page *page,
 	char *kaddr;
 	size_t copied;
 
-	BUG_ON(!in_atomic());
+	BUG_ON(!pagefault_disabled());
 	kaddr = kmap_atomic(page, KM_USER0);
 	if (likely(i->nr_segs == 1)) {
 		int left;

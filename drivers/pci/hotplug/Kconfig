@@ -173,4 +173,19 @@ config HOTPLUG_PCI_SGI
 
 	  When in doubt, say N.
 
+config HOTPLUG_PCI_NOPRSNT
+	bool "RootComplex without PRSNT"
+	depends on ARCH_EJ
+	default y if ARCH_EJ
+
+config HOTPLUG_PCI_USE_PERST
+	bool "Use PERST to control power"
+	depends on ARCH_EJ
+	default y if ARCH_EJ
+
+config HOTPLUG_PCI_SELECT_NOTIFICATION
+	bool "Select PDC notification by slot"
+	depends on ARCH_EJ
+	default y if ARCH_EJ
+
 endif # HOTPLUG_PCI

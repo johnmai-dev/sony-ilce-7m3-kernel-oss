@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #include <linux/init.h>
 #include <linux/linkage.h>
 
@@ -109,8 +110,34 @@
 	.endm
 
 	.macro	get_thread_info, rd
-	mov	\rd, sp, lsr #13
-	mov	\rd, \rd, lsl #13
+#ifndef CONFIG_SNSC_MULTI_STACK_SIZES
+	mov	\rd, sp, lsr #STACK_SHIFT
+	mov	\rd, \rd, lsl #STACK_SHIFT
+#else
+	ldr	\rd, =alt_stack_pool_start
+	ldr	\rd, [\rd]
+	cmp	sp, \rd
+	blo	1001f
+	ldr	\rd, =alt_stack_pool_end
+	ldr	\rd, [\rd]
+	cmp	sp, \rd
+	bhs	1001f
+	mov	\rd, sp, lsr #ALT_STACK_SHIFT
+	mov	\rd, \rd, lsl #ALT_STACK_SHIFT
+	b	1002f
+1001:
+	mov	\rd, sp, lsr #STACK_SHIFT
+	mov	\rd, \rd, lsl #STACK_SHIFT
+1002:
+#endif
+
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+	add	\rd, #DEF_STACK_SIZE
+	sub	\rd, #(DEF_STACK_SIZE - TU_THREAD_INFO)
+#endif
+#ifdef CONFIG_THREAD_INFO_INDIRECT
+	ldr	\rd, [\rd, #TI_TI_PTR]
+#endif
 	.endm
 
 	@
@@ -121,15 +148,13 @@
 	.endm
 #else	/* CONFIG_THUMB2_KERNEL */
 	.macro	svc_exit, rpsr
+	ldr	lr, [sp, #S_SP]			@ top of the stack
+	ldrd	r0, r1, [sp, #S_LR]		@ calling lr and pc
 	clrex					@ clear the exclusive monitor
-	ldr	r0, [sp, #S_SP]			@ top of the stack
-	ldr	r1, [sp, #S_PC]			@ return address
-	tst	r0, #4				@ orig stack 8-byte aligned?
-	stmdb	r0, {r1, \rpsr}			@ rfe context
+	stmdb	lr!, {r0, r1, \rpsr}		@ calling lr and rfe context
 	ldmia	sp, {r0 - r12}
-	ldr	lr, [sp, #S_LR]
-	addeq	sp, sp, #S_FRAME_SIZE - 8	@ aligned
-	addne	sp, sp, #S_FRAME_SIZE - 4	@ not aligned
+	mov	sp, lr
+	ldr	lr, [sp], #4
 	rfeia	sp!
 	.endm
 
@@ -152,8 +177,15 @@
 
 	.macro	get_thread_info, rd
 	mov	\rd, sp
-	lsr	\rd, \rd, #13
-	mov	\rd, \rd, lsl #13
+	lsr	\rd, \rd, #STACK_SHIFT
+	mov	\rd, \rd, lsl #STACK_SHIFT
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+	add	\rd, #DEF_STACK_SIZE
+	sub	\rd, #(DEF_STACK_SIZE - TU_THREAD_INFO)
+#endif
+#ifdef CONFIG_THREAD_INFO_INDIRECT
+	ldr	\rd, [\rd, #TI_TI_PTR]
+#endif
 	.endm
 
 	@
@@ -164,25 +196,6 @@
 	nop
 	.endm
 #endif	/* !CONFIG_THUMB2_KERNEL */
-
-	@
-	@ Debug exceptions are taken as prefetch or data aborts.
-	@ We must disable preemption during the handler so that
-	@ we can access the debug registers safely.
-	@
-	.macro	debug_entry, fsr
-#if defined(CONFIG_HAVE_HW_BREAKPOINT) && defined(CONFIG_PREEMPT)
-	ldr	r4, =0x40f		@ mask out fsr.fs
-	and	r5, r4, \fsr
-	cmp	r5, #2			@ debug exception
-	bne	1f
-	get_thread_info r10
-	ldr	r6, [r10, #TI_PREEMPT]	@ get preempt count
-	add	r11, r6, #1		@ increment it
-	str	r11, [r10, #TI_PREEMPT]
-1:
-#endif
-	.endm
 
 /*
  * These are the registers used in the syscall handler, and allow us to

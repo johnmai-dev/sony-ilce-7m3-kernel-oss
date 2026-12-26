@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 #include <linux/fs.h>
 #include <linux/hugetlb.h>
 #include <linux/init.h>
@@ -13,6 +14,7 @@
 #include <asm/atomic.h>
 #include <asm/page.h>
 #include <asm/pgtable.h>
+#include <asm/thread_info.h>
 #include "internal.h"
 
 void __attribute__((weak)) arch_report_meminfo(struct seq_file *m)
@@ -144,7 +146,13 @@ static int meminfo_proc_show(struct seq_file *m, void *v)
 				global_page_state(NR_SLAB_UNRECLAIMABLE)),
 		K(global_page_state(NR_SLAB_RECLAIMABLE)),
 		K(global_page_state(NR_SLAB_UNRECLAIMABLE)),
-		global_page_state(NR_KERNEL_STACK) * THREAD_SIZE / 1024,
+		(((global_page_state(NR_KERNEL_STACK) -
+			/* correct for overcount */
+			get_alt_stack_count())
+				* DEF_STACK_SIZE) +
+			/* add size of stack pool */
+			(alt_stack_pool_end - alt_stack_pool_start))
+			/ 1024,
 		K(global_page_state(NR_PAGETABLE)),
 #ifdef CONFIG_QUICKLIST
 		K(quicklist_total_size()),

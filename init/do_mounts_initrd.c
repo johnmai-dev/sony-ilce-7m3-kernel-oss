@@ -1,3 +1,4 @@
+/* 2009-07-10: File changed by Sony Corporation */
 #include <linux/unistd.h>
 #include <linux/kernel.h>
 #include <linux/fs.h>
@@ -7,6 +8,7 @@
 #include <linux/initrd.h>
 #include <linux/sched.h>
 #include <linux/freezer.h>
+#include <linux/snsc_boot_time.h>
 
 #include "do_mounts.h"
 
@@ -40,6 +42,11 @@ static void __init handle_initrd(void)
 	int error;
 	int pid;
 
+#ifdef CONFIG_SNSC_ROOTDEV_AFTER_INITRD
+	dev_t root_dev_org;
+	root_dev_org = ROOT_DEV; /* save ROOT_DEV */
+#endif /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
+
 	real_root_dev = new_encode_dev(ROOT_DEV);
 	create_dev("/dev/root.old", Root_RAM0);
 	/* mount initrd on rootfs' /root */
@@ -58,6 +65,7 @@ static void __init handle_initrd(void)
 	 */
 	current->flags |= PF_FREEZER_SKIP;
 
+	BOOT_TIME_ADD1("linuxrc start");
 	pid = kernel_thread(do_linuxrc, "/linuxrc", SIGCHLD);
 	if (pid > 0)
 		while (pid != sys_wait4(-1, NULL, 0, NULL))
@@ -78,12 +86,30 @@ static void __init handle_initrd(void)
 		sys_chdir("/old");
 		return;
 	}
+	BOOT_TIME_ADD1("linuxrc end");
 
+#ifdef CONFIG_SNSC_ROOTDEV_AFTER_INITRD
+	if (root_dev_org == 0) {
+                /* If ROOT_DEV is not set, try to set ROOT_DEV again */
+		set_root_dev();
+		real_root_dev = new_encode_dev(ROOT_DEV);
+	} else {
 	ROOT_DEV = new_decode_dev(real_root_dev);
+	}
+#else /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
+	ROOT_DEV = new_decode_dev(real_root_dev);
+#endif /* CONFIG_SNSC_ROOTDEV_AFTER_INITRD */
+
 	mount_root();
 
+#ifdef CONFIG_SNSC_INITRD_MNTPT
+#define MNTPT CONFIG_SNSC_INITRD_MNTPT
+	printk(KERN_NOTICE "Trying to move old root to %s ... ", MNTPT);
+	error = sys_mount("/old", "/root" MNTPT, NULL, MS_MOVE, NULL);
+#else
 	printk(KERN_NOTICE "Trying to move old root to /initrd ... ");
 	error = sys_mount("/old", "/root/initrd", NULL, MS_MOVE, NULL);
+#endif
 	if (!error)
 		printk("okay\n");
 	else {

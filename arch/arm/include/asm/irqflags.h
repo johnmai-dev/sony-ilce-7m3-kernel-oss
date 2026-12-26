@@ -40,7 +40,12 @@ static inline void arch_local_irq_disable(void)
 }
 
 #define local_fiq_enable()  __asm__("cpsie f	@ __stf" : : : "memory", "cc")
+#ifdef CONFIG_EJ_DO_NOT_DISABLE_FIQ
+#define local_fiq_disable()	do { } while (0)
+#else
 #define local_fiq_disable() __asm__("cpsid f	@ __clf" : : : "memory", "cc")
+#endif
+
 #else
 
 /*
@@ -108,6 +113,9 @@ static inline void arch_local_irq_disable(void)
 /*
  * Disable FIQs
  */
+#ifdef CONFIG_EJ_DO_NOT_DISABLE_FIQ
+#define local_fiq_disable()	do { } while (0)
+#else
 #define local_fiq_disable()					\
 	({							\
 		unsigned long temp;				\
@@ -119,6 +127,7 @@ static inline void arch_local_irq_disable(void)
 	:							\
 	: "memory", "cc");					\
 	})
+#endif
 
 #endif
 

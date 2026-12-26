@@ -1,3 +1,4 @@
+/* 2012-12-03: File changed by Sony Corporation */
 /*
  * Memory merging support.
  *
@@ -36,6 +37,10 @@
 #include <linux/hash.h>
 #include <linux/freezer.h>
 #include <linux/oom.h>
+
+#ifdef CONFIG_UNIPAGE_DEBUG
+#include <linux/time.h>
+#endif
 
 #include <asm/tlbflush.h>
 #include "internal.h"
@@ -100,6 +105,7 @@ struct mm_slot {
  * @address: the next address inside that to be scanned
  * @rmap_list: link to the next rmap to be scanned in the rmap_list
  * @seqnr: count of completed full scans (needed when removing unstable node)
+ * @last_rmap_list: last rmap_list, only used in stable tree refresh
  *
  * There is only the one ksm_scan instance of this cursor structure.
  */
@@ -108,6 +114,9 @@ struct ksm_scan {
 	unsigned long address;
 	struct rmap_item **rmap_list;
 	unsigned long seqnr;
+#ifdef CONFIG_UNIPAGE
+	struct rmap_item **last_rmap_list;
+#endif
 };
 
 /**
@@ -167,6 +176,11 @@ static struct ksm_scan ksm_scan = {
 	.mm_slot = &ksm_mm_head,
 };
 
+#ifdef CONFIG_UNIPAGE
+static struct ksm_scan ksm_scan_backup = {
+	.mm_slot = &ksm_mm_head,
+};
+#endif
 static struct kmem_cache *rmap_item_cache;
 static struct kmem_cache *stable_node_cache;
 static struct kmem_cache *mm_slot_cache;
@@ -183,15 +197,49 @@ static unsigned long ksm_pages_unshared;
 /* The number of rmap_items in use: to calculate pages_volatile */
 static unsigned long ksm_rmap_items;
 
+#ifdef CONFIG_UNIPAGE
+#define MAX_NR_PAGES ~((unsigned int)0)
+enum ksm_scan_mode {
+	KSM_NORMAL_SCAN = 0x00,
+	KSM_REFRESH_SCAN = 0x02,
+	KSM_FORCE_SCAN = 0x01,
+	KSM_FORCE_PID_SCAN = 0x03,
+	KSM_FORCE_FULL_SCAN = 0x05
+};
+#define KSM_FORCE_SCAN_MASK 0x01
+static enum ksm_scan_mode ksm_scan_mode = KSM_NORMAL_SCAN;
+static unsigned int ksm_thread_pages_to_scan = 200;
+static unsigned int ksm_thread_sleep_millisecs = 1000;
+static unsigned int ksm_last_force_scaned_pages = 0;
+static inline bool is_force_scan_mode(void) {
+	return ksm_scan_mode & KSM_FORCE_SCAN_MASK;
+}
+#else
 /* Number of pages ksmd should scan in one batch */
 static unsigned int ksm_thread_pages_to_scan = 100;
 
 /* Milliseconds ksmd should sleep between batches */
 static unsigned int ksm_thread_sleep_millisecs = 20;
+#endif
 
-#define KSM_RUN_STOP	0
-#define KSM_RUN_MERGE	1
-#define KSM_RUN_UNMERGE	2
+#ifdef CONFIG_UNIPAGE_DEBUG
+static unsigned long ksm_pages_hashed = 0;
+static unsigned long ksm_page_comparisons = 0;
+static unsigned long ksm_pages_scanned = 0;
+static struct timeval ksm_total_scan_time = {
+	.tv_sec = 0,
+	.tv_usec = 0,
+};
+static struct timeval ksm_total_hash_time = {
+	.tv_sec = 0,
+	.tv_usec = 0,
+};
+static struct timeval ksm_total_cmp_time = {
+        .tv_sec = 0,
+        .tv_usec = 0,
+};
+#endif
+
 static unsigned int ksm_run = KSM_RUN_STOP;
 
 static DECLARE_WAIT_QUEUE_HEAD(ksm_thread_wait);
@@ -201,6 +249,46 @@ static DEFINE_SPINLOCK(ksm_mmlist_lock);
 #define KSM_KMEM_CACHE(__struct, __flags) kmem_cache_create("ksm_"#__struct,\
 		sizeof(struct __struct), __alignof__(struct __struct),\
 		(__flags), NULL)
+
+#ifdef CONFIG_UNIPAGE
+static struct mm_struct *pid_find_mm(pid_t pid_t)
+{
+	struct task_struct *task;
+	struct pid *pid;
+	struct mm_struct *mm = NULL;
+	pid = find_get_pid(pid_t);
+	if (!pid)
+		return NULL;
+	task = pid_task(pid, PIDTYPE_PID);
+	if (task)
+		mm = task->mm;
+	if(pid)
+		put_pid(pid);
+	return mm;
+}
+#endif
+
+#ifdef CONFIG_UNIPAGE_DEBUG
+static void stat_add_timeval(struct timeval *sta,
+			     struct timeval *start, struct timeval *end)
+{
+        __kernel_suseconds_t us;
+	us = end->tv_usec - start->tv_usec +
+		(end->tv_sec - start->tv_sec) * USEC_PER_SEC;
+        sta->tv_usec += us;
+	sta->tv_sec += sta->tv_usec / USEC_PER_SEC;
+	sta->tv_usec %= USEC_PER_SEC;
+}
+
+static pid_t inline mmslot_find_pid(struct mm_slot* mm_slot) {
+#ifdef CONFIG_MM_OWNER
+	if (mm_slot && mm_slot->mm && mm_slot->mm->owner)
+		return mm_slot->mm->owner->pid;
+	else
+#endif
+		return 0;
+}
+#endif
 
 static int __init ksm_slab_init(void)
 {
@@ -516,6 +604,41 @@ stale:
 	return NULL;
 }
 
+#ifdef CONFIG_UNIPAGE
+/*
+ * Removing rmap_item from only stable tree
+ * This function will clean the information from only the stable tree.
+ */
+static void remove_rmap_item_from_stable_tree(struct rmap_item *rmap_item)
+{
+	BUG_ON(!(rmap_item->address & STABLE_FLAG));
+	if (rmap_item->address & STABLE_FLAG) {
+		struct stable_node *stable_node;
+		struct page *page;
+
+		stable_node = rmap_item->head;
+		page = get_ksm_page(stable_node);
+		if (!page)
+			goto out;
+
+		lock_page(page);
+		hlist_del(&rmap_item->hlist);
+		unlock_page(page);
+		put_page(page);
+
+		if (stable_node->hlist.first)
+			ksm_pages_sharing--;
+		else
+			ksm_pages_shared--;
+
+		put_anon_vma(rmap_item->anon_vma);
+		rmap_item->address &= PAGE_MASK;
+	}
+out:
+	cond_resched();		/* we're called from many long loops */
+}
+#endif
+
 /*
  * Removing rmap_item from stable or unstable tree.
  * This function will clean the information from the stable/unstable tree.
@@ -674,6 +797,9 @@ static u32 calc_checksum(struct page *page)
 	u32 checksum;
 	void *addr = kmap_atomic(page, KM_USER0);
 	checksum = jhash2(addr, PAGE_SIZE / 4, 17);
+#ifdef CONFIG_UNIPAGE_DEBUG
+	ksm_pages_hashed++;
+#endif
 	kunmap_atomic(addr, KM_USER0);
 	return checksum;
 }
@@ -682,12 +808,23 @@ static int memcmp_pages(struct page *page1, struct page *page2)
 {
 	char *addr1, *addr2;
 	int ret;
+#ifdef CONFIG_UNIPAGE_DEBUG
+        struct timeval start, end;
+
+        ksm_page_comparisons++;
+        do_gettimeofday(&start);
+#endif
 
 	addr1 = kmap_atomic(page1, KM_USER0);
 	addr2 = kmap_atomic(page2, KM_USER1);
 	ret = memcmp(addr1, addr2, PAGE_SIZE);
 	kunmap_atomic(addr2, KM_USER1);
 	kunmap_atomic(addr1, KM_USER0);
+
+#ifdef CONFIG_UNIPAGE_DEBUG
+        do_gettimeofday(&end);
+        stat_add_timeval(&ksm_total_cmp_time, &start, &end);
+#endif
 	return ret;
 }
 
@@ -1177,6 +1314,13 @@ static void cmp_and_merge_page(struct page *page, struct rmap_item *rmap_item)
 	unsigned int checksum;
 	int err;
 
+#ifdef CONFIG_UNIPAGE_DEBUG
+	struct timeval start, end;
+
+	ksm_pages_scanned++;
+	if (is_force_scan_mode())
+		ksm_last_force_scaned_pages++;
+#endif
 	remove_rmap_item_from_tree(rmap_item);
 
 	/* We first start with searching the page inside the stable tree */
@@ -1202,10 +1346,23 @@ static void cmp_and_merge_page(struct page *page, struct rmap_item *rmap_item)
 	 * don't want to insert it in the unstable tree, and we don't want
 	 * to waste our time searching for something identical to it there.
 	 */
+#ifdef CONFIG_UNIPAGE_DEBUG
+	do_gettimeofday(&start);
 	checksum = calc_checksum(page);
+	do_gettimeofday(&end);
+	stat_add_timeval(&ksm_total_hash_time, &start, &end);
+#else
+	checksum = calc_checksum(page);
+#endif
 	if (rmap_item->oldchecksum != checksum) {
 		rmap_item->oldchecksum = checksum;
+#ifdef CONFIG_UNIPAGE
+		/* Do not care about last hash if force scaning */
+		if(ksm_scan_mode == KSM_NORMAL_SCAN)
+			return;
+#else
 		return;
+#endif
 	}
 
 	tree_rmap_item =
@@ -1250,6 +1407,9 @@ static struct rmap_item *get_next_rmap_item(struct mm_slot *mm_slot,
 {
 	struct rmap_item *rmap_item;
 
+#ifdef CONFIG_UNIPAGE
+	rmap_item = NULL;
+#endif
 	while (*rmap_list) {
 		rmap_item = *rmap_list;
 		if ((rmap_item->address & PAGE_MASK) == addr)
@@ -1261,6 +1421,15 @@ static struct rmap_item *get_next_rmap_item(struct mm_slot *mm_slot,
 		free_rmap_item(rmap_item);
 	}
 
+#ifdef CONFIG_UNIPAGE
+	/*
+	 * skip allocating new rmap_item when refresh
+	 * leave it to force scan or normal scan
+	 * NOTE: dead loop if scan of new process get here
+	 */
+	if (ksm_scan_mode == KSM_REFRESH_SCAN)
+		return NULL;
+#endif
 	rmap_item = alloc_rmap_item();
 	if (rmap_item) {
 		/* It has already been zeroed */
@@ -1294,10 +1463,17 @@ static struct rmap_item *scan_get_next_rmap_item(struct page **page)
 		 * them here (here rather than on entry to ksm_do_scan(),
 		 * so we don't IPI too often when pages_to_scan is set low).
 		 */
+#ifdef CONFIG_UNIPAGE
+		if (ksm_scan_mode != KSM_REFRESH_SCAN) {
+			lru_add_drain_all();
+			root_unstable_tree = RB_ROOT;
+		}
+#else
 		lru_add_drain_all();
 
 		root_unstable_tree = RB_ROOT;
 
+#endif
 		spin_lock(&ksm_mmlist_lock);
 		slot = list_entry(slot->mm_list.next, struct mm_slot, mm_list);
 		ksm_scan.mm_slot = slot;
@@ -1311,6 +1487,24 @@ static struct rmap_item *scan_get_next_rmap_item(struct page **page)
 next_mm:
 		ksm_scan.address = 0;
 		ksm_scan.rmap_list = &slot->rmap_list;
+#ifdef CONFIG_UNIPAGE
+		ksm_scan.last_rmap_list = NULL;
+		/* skip mm_slot of new process when refreshing */
+		if (ksm_scan_mode == KSM_REFRESH_SCAN
+		    && *(ksm_scan.rmap_list) == NULL) {
+			spin_lock(&ksm_mmlist_lock);
+			ksm_scan.mm_slot = list_entry(slot->mm_list.next,
+						      struct mm_slot, mm_list);
+			spin_unlock(&ksm_mmlist_lock);
+
+			/* Repeat until we've completed scanning the whole list */
+			slot = ksm_scan.mm_slot;
+			if (slot != &ksm_mm_head)
+				goto next_mm;
+			else
+				return NULL;
+		}
+#endif
 	}
 
 	mm = slot->mm;
@@ -1344,6 +1538,9 @@ next_mm:
 				rmap_item = get_next_rmap_item(slot,
 					ksm_scan.rmap_list, ksm_scan.address);
 				if (rmap_item) {
+#ifdef CONFIG_UNIPAGE
+					ksm_scan.last_rmap_list = ksm_scan.rmap_list;
+#endif
 					ksm_scan.rmap_list =
 							&rmap_item->rmap_list;
 					ksm_scan.address += PAGE_SIZE;
@@ -1361,6 +1558,9 @@ next_mm:
 	if (ksm_test_exit(mm)) {
 		ksm_scan.address = 0;
 		ksm_scan.rmap_list = &slot->rmap_list;
+#ifdef CONFIG_UNIPAGE
+		ksm_scan.last_rmap_list = NULL;
+#endif
 	}
 	/*
 	 * Nuke all the rmap_items that are above this current rmap:
@@ -1399,7 +1599,13 @@ next_mm:
 	if (slot != &ksm_mm_head)
 		goto next_mm;
 
+#ifdef CONFIG_UNIPAGE
+	if (ksm_scan_mode == KSM_FORCE_SCAN ||
+	    ksm_scan_mode == KSM_NORMAL_SCAN || ksm_scan_mode == KSM_FORCE_FULL_SCAN)
+		ksm_scan.seqnr++;
+#else
 	ksm_scan.seqnr++;
+#endif
 	return NULL;
 }
 
@@ -1412,7 +1618,17 @@ static void ksm_do_scan(unsigned int scan_npages)
 	struct rmap_item *rmap_item;
 	struct page *uninitialized_var(page);
 
+#ifdef CONFIG_UNIPAGE_DEBUG
+	if (is_force_scan_mode())
+		ksm_last_force_scaned_pages = 0;
+#endif
+#ifdef CONFIG_UNIPAGE
+	if (ksm_scan_mode == KSM_FORCE_FULL_SCAN)
+		ksm_scan.mm_slot = &ksm_mm_head;
+	while (likely(!freezing(current))) {
+#else
 	while (scan_npages-- && likely(!freezing(current))) {
+#endif
 		cond_resched();
 		rmap_item = scan_get_next_rmap_item(&page);
 		if (!rmap_item)
@@ -1423,6 +1639,121 @@ static void ksm_do_scan(unsigned int scan_npages)
 	}
 }
 
+#ifdef CONFIG_UNIPAGE
+/**
+ * ksm_do_scan_on_mm  - the ksm scanner on specific mm.
+ * @scan_npages       - number of pages we want to scan before we return.
+ * @mm                - the mm to scan
+ */
+static void ksm_do_scan_on_mm(unsigned int scan_npages, struct mm_struct *mm)
+{
+	struct rmap_item *rmap_item;
+	struct page *uninitialized_var(page);
+
+	/* backup old ksm_scan struct */
+	ksm_scan_backup = ksm_scan;
+
+	if(!mm)
+		return;
+	if (list_empty(&ksm_mm_head.mm_list))
+		return;
+
+	spin_lock(&ksm_mmlist_lock);
+	while (ksm_scan.mm_slot->mm != mm) {
+		ksm_scan.mm_slot = list_entry(ksm_scan.mm_slot->mm_list.next,
+					      struct mm_slot, mm_list);
+		if(ksm_scan.mm_slot == ksm_scan_backup.mm_slot)
+			break;
+	}
+	spin_unlock(&ksm_mmlist_lock);
+	if (ksm_scan.mm_slot->mm != mm)
+		goto restore;
+	ksm_scan.rmap_list = &ksm_scan.mm_slot->rmap_list;
+	ksm_scan.address = 0;
+
+	if (is_force_scan_mode())
+		ksm_last_force_scaned_pages = 0;
+
+	while (scan_npages-- && likely(!freezing(current))) {
+		cond_resched();
+		rmap_item = scan_get_next_rmap_item(&page);
+
+		if (!rmap_item)
+			goto restore;
+		if(rmap_item->mm != mm)
+			goto restore;
+		if (!PageKsm(page) || !in_stable_tree(rmap_item))
+			cmp_and_merge_page(page, rmap_item);
+		put_page(page);
+	}
+ restore:
+	ksm_scan.mm_slot = ksm_scan_backup.mm_slot;
+	ksm_scan.address = ksm_scan_backup.address;
+	ksm_scan.rmap_list = ksm_scan_backup.rmap_list;
+	/*
+         * real mm_slot at cursor should always
+	 * be in ksm_scan or ksm_scan_backup
+         */
+	barrier();
+	ksm_scan_backup.mm_slot = &ksm_mm_head;
+	return;
+}
+
+static void ksm_refresh_stable_tree(void)
+{
+	struct rmap_item *rmap_item;
+	struct page *uninitialized_var(page);
+
+	/* backup old ksm_scan struct */
+	ksm_scan_backup = ksm_scan;
+
+	if (list_empty(&ksm_mm_head.mm_list))
+		return;
+
+	ksm_scan.mm_slot = &ksm_mm_head;
+	while (likely(!freezing(current))) {
+		cond_resched();
+		rmap_item = scan_get_next_rmap_item(&page);
+		if (!rmap_item) {
+			if (ksm_scan.mm_slot == &ksm_mm_head)
+				goto restore;
+			else
+				/*
+                                 * put_page not needed
+				 * already done in scan_get_next_rmap_item()
+                                 */
+				ksm_scan.address += PAGE_SIZE;
+				continue;
+		}
+		if (in_stable_tree(rmap_item) && !PageKsm(page)) {
+			BUG_ON(!ksm_scan.last_rmap_list);
+
+			/* Remove rmap_item from its linked list rmap_list */
+			*ksm_scan.last_rmap_list = rmap_item->rmap_list;
+
+			/* set rmap_list to its previous value */
+			ksm_scan.rmap_list = ksm_scan.last_rmap_list;
+			remove_rmap_item_from_stable_tree(rmap_item);
+			free_rmap_item(rmap_item);
+		}
+		put_page(page);
+		/* for debug safety */
+		ksm_scan.last_rmap_list = NULL;
+	}
+ restore:
+	ksm_scan.mm_slot = ksm_scan_backup.mm_slot;
+	ksm_scan.address = ksm_scan_backup.address;
+	ksm_scan.rmap_list = ksm_scan_backup.rmap_list;
+	/*
+         * real mm_slot at cursor should always
+	 * be in ksm_scan or ksm_scan_backup
+         */
+	barrier();
+	ksm_scan_backup.mm_slot = &ksm_mm_head;
+	return;
+}
+#endif
+
 static int ksmd_should_run(void)
 {
 	return (ksm_run & KSM_RUN_MERGE) && !list_empty(&ksm_mm_head.mm_list);
@@ -1430,13 +1761,27 @@ static int ksmd_should_run(void)
 
 static int ksm_scan_thread(void *nothing)
 {
+#ifdef CONFIG_UNIPAGE_DEBUG
+	struct timeval start, end;
+#endif
 	set_freezable();
 	set_user_nice(current, 5);
 
 	while (!kthread_should_stop()) {
 		mutex_lock(&ksm_thread_mutex);
-		if (ksmd_should_run())
+		if (ksmd_should_run()) {
+#ifdef CONFIG_UNIPAGE
+			ksm_scan_mode = KSM_NORMAL_SCAN;
+#endif
+#ifdef CONFIG_UNIPAGE_DEBUG
+			do_gettimeofday(&start);
 			ksm_do_scan(ksm_thread_pages_to_scan);
+			do_gettimeofday(&end);
+			stat_add_timeval(&ksm_total_scan_time, &start, &end);
+#else
+			ksm_do_scan(ksm_thread_pages_to_scan);
+#endif
+		}
 		mutex_unlock(&ksm_thread_mutex);
 
 		try_to_freeze();
@@ -1542,7 +1887,12 @@ void __ksm_exit(struct mm_struct *mm)
 
 	spin_lock(&ksm_mmlist_lock);
 	mm_slot = get_mm_slot(mm);
+#ifdef CONFIG_UNIPAGE
+	if (mm_slot && ksm_scan.mm_slot != mm_slot
+	    && ksm_scan_backup.mm_slot != mm_slot) {
+#else
 	if (mm_slot && ksm_scan.mm_slot != mm_slot) {
+#endif
 		if (!mm_slot->rmap_list) {
 			hlist_del(&mm_slot->link);
 			list_del(&mm_slot->mm_list);
@@ -1921,6 +2271,172 @@ static ssize_t run_store(struct kobject *kobj, struct kobj_attribute *attr,
 }
 KSM_ATTR(run);
 
+#ifdef CONFIG_UNIPAGE
+static ssize_t force_scan_pid_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%u\n", ksm_last_force_scaned_pages);
+}
+
+static ssize_t force_scan_pid_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
+{
+#ifdef CONFIG_UNIPAGE_DEBUG
+	struct timeval start, end;
+#endif
+	struct mm_struct *mm;
+	int err;
+	unsigned long pid;
+
+	err = strict_strtoul(buf, 10, &pid);
+	if (err || pid > UINT_MAX)
+		return -EINVAL;
+
+	if (pid)
+		mm = pid_find_mm((pid_t)pid);
+	else
+		mm = pid_find_mm(current->pid);
+
+	if(!mm)
+		return -EINVAL;
+
+	mutex_lock(&ksm_thread_mutex);
+	if (!list_empty(&ksm_mm_head.mm_list)) {
+		/*
+		 * If current mm is ksm_mm_head, unstable tree have to be rebuilt
+		 * Do force_scan on 1 page to do it
+		 */
+		ksm_scan_mode = KSM_FORCE_PID_SCAN;
+		ksm_do_scan(1);
+#ifdef CONFIG_UNIPAGE_DEBUG
+		do_gettimeofday(&start);
+		ksm_do_scan_on_mm(MAX_NR_PAGES, mm);
+		do_gettimeofday(&end);
+		stat_add_timeval(&ksm_total_scan_time, &start, &end);
+#else
+		ksm_do_scan_on_mm(MAX_NR_PAGES, mm);
+#endif
+	}
+	mutex_unlock(&ksm_thread_mutex);
+
+	return count;
+}
+KSM_ATTR(force_scan_pid);
+
+void ksm_set_run_state(int flags)
+{
+
+	if (flags >  KSM_RUN_UNMERGE)
+		return;
+	/*
+	 * KSM_RUN_MERGE sets ksmd running, and 0 stops it running.
+	 */
+	mutex_lock(&ksm_thread_mutex);
+	if (ksm_run != flags) {
+		ksm_run = flags;
+	}
+	mutex_unlock(&ksm_thread_mutex);
+
+	if (flags & KSM_RUN_MERGE)
+		wake_up_interruptible(&ksm_thread_wait);
+
+}
+EXPORT_SYMBOL(ksm_set_run_state);
+
+void ssboot_full_scan_merge_sync(void)
+{
+	mutex_lock(&ksm_thread_mutex);
+
+	printk("Before KSM scan & merge\n");
+	printk("Total Shared/duplicate pages in KSM: %lu\n", ksm_pages_sharing);
+	printk("Total Unique pages in KSM          : %lu\n", ksm_pages_shared);
+	printk("Global ANON page count             : %lu\n", global_page_state(NR_ANON_PAGES));
+
+	if (!list_empty(&ksm_mm_head.mm_list)) {
+		ksm_scan_mode = KSM_FORCE_FULL_SCAN;
+		ksm_do_scan(0);
+	}
+
+	printk("After KSM scan & merge\n");
+	printk("Total Shared/duplicate pages in KSM: %lu\n", ksm_pages_sharing);
+	printk("Total Unique pages in KSM          : %lu\n", ksm_pages_shared);
+	printk("Global ANON page count             : %lu\n", global_page_state(NR_ANON_PAGES));
+
+	mutex_unlock(&ksm_thread_mutex);
+
+}
+EXPORT_SYMBOL(ssboot_full_scan_merge_sync);
+
+static ssize_t refresh_stable_tree_show(struct kobject *kobj,
+		struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "\n");
+}
+
+static ssize_t refresh_stable_tree_store(struct kobject *kobj,
+		struct kobj_attribute *attr, const char *buf, size_t count)
+{
+	int err;
+	unsigned long value;
+
+	err = strict_strtoul(buf, 10, &value);
+	if (err || value != 1)
+		return -EINVAL;
+	mutex_lock(&ksm_thread_mutex);
+	if (!list_empty(&ksm_mm_head.mm_list)) {
+		ksm_scan_mode = KSM_REFRESH_SCAN;
+		ksm_refresh_stable_tree();
+	}
+	mutex_unlock(&ksm_thread_mutex);
+
+	return count;
+}
+KSM_ATTR(refresh_stable_tree);
+
+/* Print out number of pages force scanned last time */
+static ssize_t force_scan_show(struct kobject *kobj, struct kobj_attribute *attr,
+			char *buf)
+{
+	return sprintf(buf, "%u\n", ksm_last_force_scaned_pages);
+}
+
+static ssize_t force_scan_store(struct kobject *kobj, struct kobj_attribute *attr,
+			 const char *buf, size_t count)
+{
+#ifdef CONFIG_UNIPAGE_DEBUG
+	struct timeval start, end;
+#endif
+	int err;
+	unsigned long nr_pages;
+	int full_scan = 0;
+
+	err = strict_strtoul(buf, 10, &nr_pages);
+	if (err || nr_pages > UINT_MAX)
+		return -EINVAL;
+
+	if (nr_pages == 0)
+		full_scan = 1;
+
+	mutex_lock(&ksm_thread_mutex);
+	if (!list_empty(&ksm_mm_head.mm_list)) {
+		ksm_scan_mode =
+			full_scan ? KSM_FORCE_FULL_SCAN : KSM_FORCE_SCAN;
+#ifdef CONFIG_UNIPAGE_DEBUG
+		do_gettimeofday(&start);
+		ksm_do_scan(nr_pages);
+		do_gettimeofday(&end);
+		stat_add_timeval(&ksm_total_scan_time, &start, &end);
+#else
+		ksm_do_scan(nr_pages);
+#endif
+	}
+	mutex_unlock(&ksm_thread_mutex);
+
+	return count;
+}
+KSM_ATTR(force_scan);
+#endif /* CONFIG_UNIPAGE */
+
 static ssize_t pages_shared_show(struct kobject *kobj,
 				 struct kobj_attribute *attr, char *buf)
 {
@@ -1966,6 +2482,54 @@ static ssize_t full_scans_show(struct kobject *kobj,
 }
 KSM_ATTR_RO(full_scans);
 
+#ifdef CONFIG_UNIPAGE_DEBUG
+static ssize_t pages_hashed_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%lu\n", ksm_pages_hashed);
+}
+KSM_ATTR_RO(pages_hashed);
+
+static ssize_t page_comparisons_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%lu\n", ksm_page_comparisons);
+}
+KSM_ATTR_RO(page_comparisons);
+
+static ssize_t pages_scanned_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%lu\n", ksm_pages_scanned);
+}
+KSM_ATTR_RO(pages_scanned);
+
+static ssize_t scan_time_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%ld.%06ld\n",
+		       ksm_total_scan_time.tv_sec, ksm_total_scan_time.tv_usec);
+}
+KSM_ATTR_RO(scan_time);
+
+static ssize_t hash_time_show(struct kobject *kobj,
+			       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "%ld.%06ld\n",
+		       ksm_total_hash_time.tv_sec, ksm_total_hash_time.tv_usec);
+}
+KSM_ATTR_RO(hash_time);
+
+
+static ssize_t cmp_time_show(struct kobject *kobj,
+			     struct kobj_attribute *attr, char *buf)
+{
+        return sprintf(buf, "%ld.%06ld\n",
+                       ksm_total_cmp_time.tv_sec, ksm_total_cmp_time.tv_usec);
+}
+KSM_ATTR_RO(cmp_time);
+#endif
+
 static struct attribute *ksm_attrs[] = {
 	&sleep_millisecs_attr.attr,
 	&pages_to_scan_attr.attr,
@@ -1975,6 +2539,19 @@ static struct attribute *ksm_attrs[] = {
 	&pages_unshared_attr.attr,
 	&pages_volatile_attr.attr,
 	&full_scans_attr.attr,
+#ifdef CONFIG_UNIPAGE
+	&force_scan_attr.attr,
+	&force_scan_pid_attr.attr,
+	&refresh_stable_tree_attr.attr,
+#endif
+#ifdef CONFIG_UNIPAGE_DEBUG
+	&pages_hashed_attr.attr,
+	&page_comparisons_attr.attr,
+	&pages_scanned_attr.attr,
+	&scan_time_attr.attr,
+	&hash_time_attr.attr,
+	&cmp_time_attr.attr,
+#endif
 	NULL,
 };
 
@@ -2011,6 +2588,17 @@ static int __init ksm_init(void)
 	ksm_run = KSM_RUN_MERGE;	/* no way for user to start it */
 
 #endif /* CONFIG_SYSFS */
+
+#ifdef CONFIG_UNIPAGE
+	printk(KERN_INFO "Initializing KSM with UniPage\n");
+#ifdef CONFIG_SYSFS
+	ksm_run = KSM_RUN_MERGE;
+
+#endif
+#ifdef CONFIG_SNSC_SSBOOT
+	ksm_run = KSM_RUN_STOP;
+#endif /* CONFIG_SNSC_SSBOOT */
+#endif /* CONFIG_UNIPAGE */
 
 #ifdef CONFIG_MEMORY_HOTREMOVE
 	/*

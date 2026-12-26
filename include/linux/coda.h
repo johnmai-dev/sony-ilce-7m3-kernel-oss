@@ -1,3 +1,4 @@
+/* 2007-08-02: File changed by Sony Corporation */
 /* 
    You may distribute this file under either of the two licenses that
    follow at your discretion.
@@ -100,12 +101,7 @@ typedef unsigned long long u_quad_t;
 #if defined(__linux__)
 #include <linux/time.h>
 #define cdev_t u_quad_t
-#ifndef __KERNEL__
-#if !defined(_UQUAD_T_) && (!defined(__GLIBC__) || __GLIBC__ < 2)
-#define _UQUAD_T_ 1
-typedef unsigned long long u_quad_t;
-#endif
-#else /*__KERNEL__ */
+#ifdef __KERNEL__
 typedef unsigned long long u_quad_t;
 #endif /* __KERNEL__ */
 #else

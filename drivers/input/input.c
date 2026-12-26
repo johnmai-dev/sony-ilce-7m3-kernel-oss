@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * The input core
  *
@@ -217,6 +218,9 @@ static void input_handle_event(struct input_dev *dev,
 			       unsigned int type, unsigned int code, int value)
 {
 	int disposition = INPUT_IGNORE_EVENT;
+
+	trace_mark(input, input_event,
+		   "type %u code %u value %d", type, code, value);
 
 	switch (type) {
 

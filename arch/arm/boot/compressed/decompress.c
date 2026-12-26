@@ -44,7 +44,18 @@ extern void error(char *);
 #include "../../../../lib/decompress_unlzma.c"
 #endif
 
+#ifdef CONFIG_ARCH_EJ
+#include <mach/uncompress.h>
+#endif
+
 int do_decompress(u8 *input, int len, u8 *output, void (*error)(char *x))
 {
+#ifdef CONFIG_ARCH_EJ
+	int ret;
+	putc('.');
+	ret = decompress(input, len, NULL, NULL, output, NULL, error);
+	return ret;
+#else
 	return decompress(input, len, NULL, NULL, output, NULL, error);
+#endif
 }

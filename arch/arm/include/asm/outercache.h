@@ -28,6 +28,7 @@ struct outer_cache_fns {
 	void (*clean_range)(unsigned long, unsigned long);
 	void (*flush_range)(unsigned long, unsigned long);
 	void (*flush_all)(void);
+	void (*clean_all)(void);
 	void (*inv_all)(void);
 	void (*disable)(void);
 #ifdef CONFIG_OUTER_CACHE_SYNC
@@ -39,6 +40,7 @@ struct outer_cache_fns {
 #ifdef CONFIG_OUTER_CACHE
 
 extern struct outer_cache_fns outer_cache;
+extern struct outer_cache_fns outer_cache_unlocked;
 
 static inline void outer_inv_range(phys_addr_t start, phys_addr_t end)
 {
@@ -68,11 +70,37 @@ static inline void outer_inv_all(void)
 		outer_cache.inv_all();
 }
 
+# ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+static inline void outer_clean_all(void)
+{
+	if (outer_cache.clean_all)
+		outer_cache.clean_all();
+}
+# endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
+
 static inline void outer_disable(void)
 {
 	if (outer_cache.disable)
 		outer_cache.disable();
 }
+
+# ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+static inline void outer_flush_all_unlocked(void)
+{
+	if (outer_cache_unlocked.flush_all)
+		outer_cache_unlocked.flush_all();
+}
+static inline void outer_inv_all_unlocked(void)
+{
+	if (outer_cache_unlocked.inv_all)
+		outer_cache_unlocked.inv_all();
+}
+static inline void outer_clean_all_unlocked(void)
+{
+	if (outer_cache_unlocked.clean_all)
+		outer_cache_unlocked.clean_all();
+}
+# endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
 
 #else
 
@@ -84,7 +112,15 @@ static inline void outer_flush_range(phys_addr_t start, phys_addr_t end)
 { }
 static inline void outer_flush_all(void) { }
 static inline void outer_inv_all(void) { }
+# ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+static inline void outer_clean_all(void) { }
+# endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
 static inline void outer_disable(void) { }
+# ifdef CONFIG_EJ_FLUSH_ENTIRE_L2CACHE
+static inline void outer_flush_all_unlocked(void){}
+static inline void outer_inv_all_unlocked(void){}
+static inline void outer_clean_all_unlocked(void){}
+# endif /* CONFIG_EJ_FLUSH_ENTIRE_L2CACHE */
 
 #endif
 
@@ -97,6 +133,14 @@ static inline void outer_sync(void)
 #else
 static inline void outer_sync(void)
 { }
+#endif
+
+#ifdef CONFIG_CACHE_L2X0_FLOOD_CONTROL
+extern void outer_cache_fc_open(void);
+extern void outer_cache_fc_close(void);
+#else
+static inline void outer_cache_fc_open(void) { }
+static inline void outer_cache_fc_close(void) { }
 #endif
 
 #endif	/* __ASM_OUTERCACHE_H */

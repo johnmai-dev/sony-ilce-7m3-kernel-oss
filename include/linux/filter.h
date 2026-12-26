@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Linux Socket Filter Data Structures
  */
@@ -145,6 +146,7 @@ struct sk_filter
 	struct sock_filter     	insns[0];
 };
 
+#ifdef CONFIG_NET_SK_FILTER
 static inline unsigned int sk_filter_len(const struct sk_filter *fp)
 {
 	return fp->len * sizeof(struct sock_filter) + sizeof(*fp);
@@ -156,6 +158,14 @@ extern unsigned int sk_run_filter(const struct sk_buff *skb,
 extern int sk_attach_filter(struct sock_fprog *fprog, struct sock *sk);
 extern int sk_detach_filter(struct sock *sk);
 extern int sk_chk_filter(struct sock_filter *filter, int flen);
+#else
+#define sk_filter(a, b) (0)
+#define sk_run_filter(a, b) (0)
+#define sk_attach_filter(a, b) (-EINVAL)
+#define sk_detach_filter(a) (-ENOENT)
+#define sk_chk_filter(a, b) (-EINVAL)
+#endif /* NET_SK_FILTER */
+
 
 #ifdef CONFIG_BPF_JIT
 extern void bpf_jit_compile(struct sk_filter *fp);

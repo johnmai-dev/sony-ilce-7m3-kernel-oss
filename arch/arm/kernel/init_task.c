@@ -1,3 +1,4 @@
+/* 2012-03-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/init_task.c
  */
@@ -25,7 +26,7 @@ static struct sighand_struct init_sighand = INIT_SIGHAND(init_sighand);
  * The things we do for performance..
  */
 union thread_union init_thread_union __init_task_data =
-	{ INIT_THREAD_INFO(init_task) };
+		{ { .thread_info = INIT_THREAD_INFO(init_task) } };
 
 /*
  * Initial task structure.

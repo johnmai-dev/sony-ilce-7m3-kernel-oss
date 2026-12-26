@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  kernel/sched.c
  *
@@ -71,6 +72,9 @@
 #include <linux/ctype.h>
 #include <linux/ftrace.h>
 #include <linux/slab.h>
+#include <linux/init_task.h>
+#include <linux/rt_trace_lite.h>
+#include <linux/migrate_trace_lite.h>
 
 #include <asm/tlb.h>
 #include <asm/irq_regs.h>
@@ -80,8 +84,19 @@
 #include "workqueue_sched.h"
 #include "sched_autogroup.h"
 
+#ifdef CONFIG_EJ_SCHED_DEBUG
+#include <mach/kslog.h>
+extern int trace_cpu;
+static char *sched_trcomm;
+module_param_named(trace, sched_trcomm, charp, S_IRUSR|S_IWUSR);
+#endif /* CONFIG_EJ_SCHED_DEBUG */
+
 #define CREATE_TRACE_POINTS
 #include <trace/events/sched.h>
+
+#ifdef CONFIG_KMC_PATCH
+#include <linux/kmc.h>
+#endif
 
 /*
  * Convert user-nice values [ -20 ... 0 ... 19 ]
@@ -185,13 +200,20 @@ void init_rt_bandwidth(struct rt_bandwidth *rt_b, u64 period, u64 runtime)
 
 	hrtimer_init(&rt_b->rt_period_timer,
 			CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	rt_b->rt_period_timer.irqsafe = 1;
 	rt_b->rt_period_timer.function = sched_rt_period_timer;
 }
+
+#ifdef CONFIG_EJ_SS_MISC
+#define sysctl_sched_rt_runtime RUNTIME_INF
+#endif
 
 static inline int rt_bandwidth_enabled(void)
 {
 	return sysctl_sched_rt_runtime >= 0;
 }
+
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 
 static void start_rt_bandwidth(struct rt_bandwidth *rt_b)
 {
@@ -222,6 +244,8 @@ static void start_rt_bandwidth(struct rt_bandwidth *rt_b)
 	}
 	raw_spin_unlock(&rt_b->rt_runtime_lock);
 }
+
+#endif /* !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 #ifdef CONFIG_RT_GROUP_SCHED
 static void destroy_rt_bandwidth(struct rt_bandwidth *rt_b)
@@ -307,10 +331,13 @@ struct task_group root_task_group;
 
 /* CFS-related fields in a runqueue */
 struct cfs_rq {
-	struct load_weight load;
 	unsigned long nr_running;
 
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	u64 exec_clock;
+	struct load_weight load;
+#endif
+
 	u64 min_vruntime;
 #ifndef CONFIG_64BIT
 	u64 min_vruntime_copy;
@@ -381,6 +408,10 @@ struct cfs_rq {
 struct rt_rq {
 	struct rt_prio_array active;
 	unsigned long rt_nr_running;
+#ifdef CONFIG_SNSC_RT_OVERLOAD_HIPRI
+	unsigned long rt_nr_running_hipri;
+#endif
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 #if defined CONFIG_SMP || defined CONFIG_RT_GROUP_SCHED
 	struct {
 		int curr; /* highest queued rt task prio */
@@ -395,6 +426,7 @@ struct rt_rq {
 	int overloaded;
 	struct plist_head pushable_tasks;
 #endif
+#endif
 	int rt_throttled;
 	u64 rt_time;
 	u64 rt_runtime;
@@ -408,6 +440,10 @@ struct rt_rq {
 	struct list_head leaf_rt_rq_list;
 	struct task_group *tg;
 #endif
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	u64 rt_exec_start;
+	unsigned long this_jiffy_runtime;
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 };
 
 #ifdef CONFIG_SMP
@@ -467,6 +503,15 @@ struct rq {
 	unsigned char nohz_balance_kick;
 #endif
 	int skip_clock_update;
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+	unsigned int giveup_count;
+#endif
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP_DEBUG
+	unsigned long task_rq_lock;
+	unsigned long task_rq_lock_wait;
+	unsigned long task_rq_lock_giveup;
+	unsigned long task_rq_lock_giveup_extended;
+#endif
 
 	/* capture load from *all* tasks on this cpu: */
 	struct load_weight load;
@@ -605,22 +650,19 @@ static inline int cpu_of(struct rq *rq)
 /*
  * Return the group to which this tasks belongs.
  *
- * We use task_subsys_state_check() and extend the RCU verification with
- * pi->lock and rq->lock because cpu_cgroup_attach() holds those locks for each
- * task it moves into the cgroup. Therefore by holding either of those locks,
- * we pin the task to the current cgroup.
+ * We cannot use task_subsys_state() and friends because the cgroup
+ * subsystem changes that value before the cgroup_subsys::attach() method
+ * is called, therefore we cannot pin it and might observe the wrong value.
+ *
+ * The same is true for autogroup's p->signal->autogroup->tg, the autogroup
+ * core changes this before calling sched_move_task().
+ *
+ * Instead we use a 'copy' which is updated from sched_move_task() while
+ * holding both task_struct::pi_lock and rq::lock.
  */
 static inline struct task_group *task_group(struct task_struct *p)
 {
-	struct task_group *tg;
-	struct cgroup_subsys_state *css;
-
-	css = task_subsys_state_check(p, cpu_cgroup_subsys_id,
-			lockdep_is_held(&p->pi_lock) ||
-			lockdep_is_held(&task_rq(p)->lock));
-	tg = container_of(css, struct task_group, css);
-
-	return autogroup_task_group(p, tg);
+	return p->sched_task_group;
 }
 
 /* Change a task's cfs_rq and parent entity if it moves across CPUs/groups */
@@ -800,7 +842,11 @@ late_initcall(sched_init_debug);
  * Number of tasks to iterate in a single balance run.
  * Limited because this is done with IRQs disabled.
  */
+#ifndef CONFIG_PREEMPT_RT_FULL
 const_debug unsigned int sysctl_sched_nr_migrate = 32;
+#else
+const_debug unsigned int sysctl_sched_nr_migrate = 8;
+#endif
 
 /*
  * period over which we average the RT time consumption, measured
@@ -818,11 +864,13 @@ unsigned int sysctl_sched_rt_period = 1000000;
 
 static __read_mostly int scheduler_running;
 
+#ifndef CONFIG_EJ_SS_MISC
 /*
  * part of the period that we allow rt tasks to run in us.
  * default: 0.95s
  */
 int sysctl_sched_rt_runtime = 950000;
+#endif
 
 static inline u64 global_rt_period(void)
 {
@@ -931,6 +979,77 @@ static inline void finish_lock_switch(struct rq *rq, struct task_struct *prev)
 }
 #endif /* __ARCH_WANT_UNLOCKED_CTXSW */
 
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP_DEBUG
+#define INC_TASK_RQ_LOCK(rq)                 rq->task_rq_lock++
+#define INC_TASK_RQ_LOCK_WAIT(rq)            rq->task_rq_lock_wait++
+#define INC_TASK_RQ_LOCK_GIVEUP(rq)          rq->task_rq_lock_giveup++
+#define INC_TASK_RQ_LOCK_GIVEUP_EXTENDED(rq) rq->task_rq_lock_giveup_extended++
+#else
+#define INC_TASK_RQ_LOCK(rq)
+#define INC_TASK_RQ_LOCK_WAIT(rq)
+#define INC_TASK_RQ_LOCK_GIVEUP(rq)
+#define INC_TASK_RQ_LOCK_GIVEUP_EXTENDED(rq)
+#endif
+
+#define RQ_LOCK_ATTEMPT_NSEC \
+	(CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_ATTEMPT_TIME * NSEC_PER_USEC)
+
+int softirq_is_timer(struct task_struct *);
+
+/*
+ * Similar to __task_rq_lock(), but giveup if the rq is already locked and
+ * can not acquire the lock quickly enough.
+ *
+ * This function is called as a result of raise_softirq(TIMER_SOFTIRQ) or
+ * raise_softirq_irqoff(TIMER_SOFTIRQ) from run_local_timers()
+ */
+static struct rq *__task_rq_lock_giveup(struct task_struct *p)
+	__acquires(rq->lock)
+{
+	struct rq *rq;
+	unsigned long long end=0;
+	s64 delta;
+	int first_time;
+
+	lockdep_assert_held(&p->pi_lock);
+	for (;;) {
+		rq = task_rq(p);
+		rq->giveup_count++;
+
+		INC_TASK_RQ_LOCK(rq);
+
+		first_time = 1;
+		for (;;) {
+			if (raw_spin_trylock(&rq->lock))
+				break;
+
+			if (first_time) {
+				first_time = 0;
+				end = sched_clock() +
+				      (RQ_LOCK_ATTEMPT_NSEC * rq->giveup_count);
+				INC_TASK_RQ_LOCK_WAIT(rq);
+			}
+
+			delta = sched_clock() - end;
+			if (delta >= 0) {
+				INC_TASK_RQ_LOCK_GIVEUP(rq);
+				if (rq->giveup_count > 1)
+					INC_TASK_RQ_LOCK_GIVEUP_EXTENDED(rq);
+				return NULL;
+			}
+		}
+
+		rq->giveup_count = 0;
+		if (likely(rq == task_rq(p))) {
+			return rq;
+		}
+		raw_spin_unlock(&rq->lock);
+	}
+}
+#endif	/* CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP */
+
 /*
  * __task_rq_lock - lock the rq @p resides on.
  */
@@ -962,10 +1081,18 @@ static struct rq *task_rq_lock(struct task_struct *p, unsigned long *flags)
 	for (;;) {
 		raw_spin_lock_irqsave(&p->pi_lock, *flags);
 		rq = task_rq(p);
+#ifndef CONFIG_EJ_TASK_QUEUE_TRYLOCK
 		raw_spin_lock(&rq->lock);
 		if (likely(rq == task_rq(p)))
 			return rq;
 		raw_spin_unlock(&rq->lock);
+#else
+		if (raw_spin_trylock(&rq->lock)) {
+			if (rq == task_rq(p))
+				return rq;
+			raw_spin_unlock(&rq->lock);
+		}
+#endif
 		raw_spin_unlock_irqrestore(&p->pi_lock, *flags);
 	}
 }
@@ -993,9 +1120,19 @@ static struct rq *this_rq_lock(void)
 {
 	struct rq *rq;
 
+#ifdef CONFIG_EJ_TASK_QUEUE_TRYLOCK
+redo:
+#endif
 	local_irq_disable();
 	rq = this_rq();
+#ifndef CONFIG_EJ_TASK_QUEUE_TRYLOCK
 	raw_spin_lock(&rq->lock);
+#else
+	if (!raw_spin_trylock(&rq->lock)) {
+		local_irq_enable();
+		goto redo;
+	}
+#endif
 
 	return rq;
 }
@@ -1136,6 +1273,7 @@ static void init_rq_hrtick(struct rq *rq)
 
 	hrtimer_init(&rq->hrtick_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	rq->hrtick_timer.function = hrtick;
+	rq->hrtick_timer.irqsafe = 1;
 }
 #else	/* CONFIG_SCHED_HRTICK */
 static inline void hrtick_clear(struct rq *rq)
@@ -1309,6 +1447,8 @@ static void sched_avg_update(struct rq *rq)
 }
 #endif /* CONFIG_SMP */
 
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
 #if BITS_PER_LONG == 32
 # define WMULT_CONST	(~0UL)
 #else
@@ -1435,6 +1575,8 @@ static const u32 prio_to_wmult[40] = {
  /*  15 */ 119304647, 148102320, 186737708, 238609294, 286331153,
 };
 
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
+
 /* Time spent by the tasks of the cpu accounting group executing in ... */
 enum cpuacct_stat_index {
 	CPUACCT_STAT_USER,	/* ... user mode */
@@ -1453,6 +1595,7 @@ static inline void cpuacct_update_stats(struct task_struct *tsk,
 		enum cpuacct_stat_index idx, cputime_t val) {}
 #endif
 
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 static inline void inc_cpu_load(struct rq *rq, unsigned long load)
 {
 	update_load_add(&rq->load, load);
@@ -1462,6 +1605,7 @@ static inline void dec_cpu_load(struct rq *rq, unsigned long load)
 {
 	update_load_sub(&rq->load, load);
 }
+#endif
 
 #if (defined(CONFIG_SMP) && defined(CONFIG_FAIR_GROUP_SCHED)) || defined(CONFIG_RT_GROUP_SCHED)
 typedef int (*tg_visitor)(struct task_group *, void *);
@@ -1509,6 +1653,9 @@ static int tg_nop(struct task_group *tg, void *data)
 #endif
 
 #ifdef CONFIG_SMP
+
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+
 /* Used instead of source_load when we know the type == 0 */
 static unsigned long weighted_cpuload(const int cpu)
 {
@@ -1553,8 +1700,6 @@ static unsigned long power_of(int cpu)
 	return cpu_rq(cpu)->cpu_power;
 }
 
-static int task_hot(struct task_struct *p, u64 now, struct sched_domain *sd);
-
 static unsigned long cpu_avg_load_per_task(int cpu)
 {
 	struct rq *rq = cpu_rq(cpu);
@@ -1567,6 +1712,10 @@ static unsigned long cpu_avg_load_per_task(int cpu)
 
 	return rq->avg_load_per_task;
 }
+
+#endif
+
+static int task_hot(struct task_struct *p, u64 now, struct sched_domain *sd);
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 
@@ -1657,6 +1806,9 @@ static int _double_lock_balance(struct rq *this_rq, struct rq *busiest)
 /*
  * double_lock_balance - lock the busiest runqueue, this_rq is locked already.
  */
+#if defined(CONFIG_EJ_SS_PULL_RT_TASK) || \
+	!(defined(CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ))
+
 static int double_lock_balance(struct rq *this_rq, struct rq *busiest)
 {
 	if (unlikely(!irqs_disabled())) {
@@ -1667,6 +1819,7 @@ static int double_lock_balance(struct rq *this_rq, struct rq *busiest)
 
 	return _double_lock_balance(this_rq, busiest);
 }
+#endif /* CONFIG_EJ_SS_PULL_RT_TASK || !CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 static inline void double_unlock_balance(struct rq *this_rq, struct rq *busiest)
 	__releases(busiest->lock)
@@ -1789,6 +1942,13 @@ static void dec_nr_running(struct rq *rq)
 	rq->nr_running--;
 }
 
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+static void set_load_weight(struct task_struct *p)
+{
+	p->se.load.weight = 1;
+	p->se.load.inv_weight = 0;
+}
+#else
 static void set_load_weight(struct task_struct *p)
 {
 	int prio = p->static_prio - MAX_RT_PRIO;
@@ -1806,6 +1966,7 @@ static void set_load_weight(struct task_struct *p)
 	load->weight = scale_load(prio_to_weight[prio]);
 	load->inv_weight = prio_to_wmult[prio];
 }
+#endif
 
 static void enqueue_task(struct rq *rq, struct task_struct *p, int flags)
 {
@@ -2178,7 +2339,14 @@ task_hot(struct task_struct *p, u64 now, struct sched_domain *sd)
 	if (sched_feat(CACHE_HOT_BUDDY) && this_rq()->nr_running &&
 			(&p->se == cfs_rq_of(&p->se)->next ||
 			 &p->se == cfs_rq_of(&p->se)->last))
+	{
+#ifdef CONFIG_EJ_SCHED_DEBUG
+		if (trace_cpu) {
+			ksprintf("hot:%s:%p,%p,%p\n", p->comm, &p->se, cfs_rq_of(&p->se)->next, cfs_rq_of(&p->se)->last);
+		}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 		return 1;
+	}
 
 	if (sysctl_sched_migration_cost == -1)
 		return 1;
@@ -2186,6 +2354,12 @@ task_hot(struct task_struct *p, u64 now, struct sched_domain *sd)
 		return 0;
 
 	delta = now - p->se.exec_start;
+
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu) {
+		ksprintf("hot:%s:now=%llu,start=%llu,delta=%lld\n", p->comm, now, p->se.exec_start, delta);
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 
 	return delta < (s64)sysctl_sched_migration_cost;
 }
@@ -2206,7 +2380,7 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 	 * a task's CPU. ->pi_lock for waking tasks, rq->lock for runnable tasks.
 	 *
 	 * sched_move_task() holds both and thus holding either pins the cgroup,
-	 * see set_task_rq().
+	 * see task_group().
 	 *
 	 * Furthermore, all task_rq users should acquire both locks, see
 	 * task_rq_lock().
@@ -2220,7 +2394,7 @@ void set_task_cpu(struct task_struct *p, unsigned int new_cpu)
 
 	if (task_cpu(p) != new_cpu) {
 		p->se.nr_migrations++;
-		perf_sw_event(PERF_COUNT_SW_CPU_MIGRATIONS, 1, 1, NULL, 0);
+		perf_sw_event(PERF_COUNT_SW_CPU_MIGRATIONS, 1, NULL, 0);
 	}
 
 	__set_task_cpu(p, new_cpu);
@@ -2277,7 +2451,8 @@ unsigned long wait_task_inactive(struct task_struct *p, long match_state)
 		 * is actually now running somewhere else!
 		 */
 		while (task_running(rq, p)) {
-			if (match_state && unlikely(p->state != match_state))
+			if (match_state && unlikely(p->state != match_state)
+			    && unlikely(p->saved_state != match_state))
 				return 0;
 			cpu_relax();
 		}
@@ -2292,7 +2467,8 @@ unsigned long wait_task_inactive(struct task_struct *p, long match_state)
 		running = task_running(rq, p);
 		on_rq = p->on_rq;
 		ncsw = 0;
-		if (!match_state || p->state == match_state)
+		if (!match_state || p->state == match_state
+		    || p->saved_state == match_state)
 			ncsw = p->nvcsw | LONG_MIN; /* sets MSB */
 		task_rq_unlock(rq, p, &flags);
 
@@ -2367,6 +2543,57 @@ void kick_process(struct task_struct *p)
 EXPORT_SYMBOL_GPL(kick_process);
 #endif /* CONFIG_SMP */
 
+#if !defined(CONFIG_SNSC_MIGRATION_DISABLE_ENABLE_INLINE) && !defined(CONFIG_SNSC_REPLACE_MIGRATION_DISABLE_WITH_MIGRATE_DISABLE)
+
+#ifdef CONFIG_SMP
+void migration_disable(migration_t *flg)
+{
+#ifdef CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION
+	struct rq *rq;
+	unsigned long flags;
+
+	rq = task_rq_lock(current, &flags);
+	*flg = current->cpus_allowed;
+	current->cpus_allowed = cpumask_of_cpu(raw_smp_processor_id());
+	current->rt.nr_cpus_allowed = 1;
+	task_rq_unlock(rq, current, &flags);
+#else /* CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION */
+	preempt_disable();
+	*flg = current->cpus_allowed;
+	set_cpus_allowed(current, cpumask_of_cpu(raw_smp_processor_id()));
+	preempt_enable();
+#endif /* CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION */
+}
+
+void migration_enable(migration_t flg)
+{
+#ifdef CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION
+	struct rq *rq;
+	unsigned long flags;
+
+	rq = task_rq_lock(current, &flags);
+	current->cpus_allowed = flg;
+	current->rt.nr_cpus_allowed = cpus_weight(flg);
+	task_rq_unlock(rq, current, &flags);
+#else /* CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION */
+	set_cpus_allowed(current, flg);
+#endif /* CONFIG_SNSC_SKIP_SET_CPUS_ALLOWED_IN_PREVENT_MIGRATION */
+}
+#else /* CONFIG_SMP */
+void migration_disable(migration_t *flg)
+{
+}
+
+void migration_enable(migration_t flg)
+{
+}
+#endif /* CONFIG_SMP */
+
+EXPORT_SYMBOL(migration_disable);
+EXPORT_SYMBOL(migration_enable);
+
+#endif /* !CONFIG_SNSC_MIGRATION_DISABLE_ENABLE_INLINE && ! CONFIG_SNSC_REPLACE_MIGRATION_DISABLE_WITH_MIGRATE_DISABLE */
+
 #ifdef CONFIG_SMP
 /*
  * ->cpus_allowed is protected by both rq->lock and p->pi_lock
@@ -2378,11 +2605,11 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
 
 	/* Look for allowed, online CPU in same node. */
 	for_each_cpu_and(dest_cpu, nodemask, cpu_active_mask)
-		if (cpumask_test_cpu(dest_cpu, &p->cpus_allowed))
+		if (cpumask_test_cpu(dest_cpu, tsk_cpus_allowed(p)))
 			return dest_cpu;
 
 	/* Any allowed, online CPU? */
-	dest_cpu = cpumask_any_and(&p->cpus_allowed, cpu_active_mask);
+	dest_cpu = cpumask_any_and(tsk_cpus_allowed(p), cpu_active_mask);
 	if (dest_cpu < nr_cpu_ids)
 		return dest_cpu;
 
@@ -2397,7 +2624,12 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
 		printk(KERN_INFO "process %d (%s) no longer affine to cpu%d\n",
 				task_pid_nr(p), p->comm, cpu);
 	}
-
+	/*
+	 * Clear PF_THREAD_BOUND, otherwise we wreckage
+	 * migrate_disable/enable. See optimization for
+	 * PF_THREAD_BOUND tasks there.
+	 */
+	p->flags &= ~PF_THREAD_BOUND;
 	return dest_cpu;
 }
 
@@ -2407,7 +2639,15 @@ static int select_fallback_rq(int cpu, struct task_struct *p)
 static inline
 int select_task_rq(struct task_struct *p, int sd_flags, int wake_flags)
 {
+#ifndef CONFIG_EJ_SS_MISC
 	int cpu = p->sched_class->select_task_rq(p, sd_flags, wake_flags);
+#else
+	int cpu = task_cpu(p);
+	if (p->rt.nr_cpus_allowed > 1)
+	{
+		cpu = p->sched_class->select_task_rq(p, sd_flags, wake_flags);
+	}
+#endif
 
 	/*
 	 * In order not to call set_task_cpu() on a blocking task we need
@@ -2419,7 +2659,7 @@ int select_task_rq(struct task_struct *p, int sd_flags, int wake_flags)
 	 * [ this allows ->select_task() to simply return task_cpu(p) and
 	 *   not worry about this generic constraint ]
 	 */
-	if (unlikely(!cpumask_test_cpu(cpu, &p->cpus_allowed) ||
+	if (unlikely(!cpumask_test_cpu(cpu, tsk_cpus_allowed(p)) ||
 		     !cpu_online(cpu)))
 		cpu = select_fallback_rq(task_cpu(p), p);
 
@@ -2477,10 +2717,6 @@ static void ttwu_activate(struct rq *rq, struct task_struct *p, int en_flags)
 {
 	activate_task(rq, p, en_flags);
 	p->on_rq = 1;
-
-	/* if a worker is waking up, notify workqueue */
-	if (p->flags & PF_WQ_WORKER)
-		wq_worker_waking_up(p, cpu_of(rq));
 }
 
 /*
@@ -2533,7 +2769,18 @@ static int ttwu_remote(struct task_struct *p, int wake_flags)
 	struct rq *rq;
 	int ret = 0;
 
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+	int waking_timer_softirq = softirq_is_timer(p);
+	if (waking_timer_softirq) {
+		rq = __task_rq_lock_giveup(p);
+		if (rq == NULL)
+			return 2;
+	} else {
+		rq = __task_rq_lock(p);
+	}
+#else
 	rq = __task_rq_lock(p);
+#endif
 	if (p->on_rq) {
 		ttwu_do_wakeup(rq, p, wake_flags);
 		ret = 1;
@@ -2624,7 +2871,18 @@ static int ttwu_activate_remote(struct task_struct *p, int wake_flags)
 	struct rq *rq;
 	int ret = 0;
 
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+	int waking_timer_softirq = softirq_is_timer(p);
+	if (waking_timer_softirq) {
+		rq = __task_rq_lock_giveup(p);
+		if (rq == NULL)
+			return 2;
+	} else {
+		rq = __task_rq_lock(p);
+	}
+#else
 	rq = __task_rq_lock(p);
+#endif
 	if (p->on_cpu) {
 		ttwu_activate(rq, p, ENQUEUE_WAKEUP);
 		ttwu_do_wakeup(rq, p, wake_flags);
@@ -2674,17 +2932,47 @@ static int
 try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 {
 	unsigned long flags;
-	int cpu, success = 0;
+	int cpu, orig_cpu, success = 0;
+	int ret = 0;
 
+	trace_off_mark_irq_dtl(0x5020, state);
 	smp_wmb();
+
 	raw_spin_lock_irqsave(&p->pi_lock, flags);
-	if (!(p->state & state))
+	if (!(p->state & state)) {
+		/*
+		 * The task might be running due to a spinlock sleeper
+		 * wakeup. Check the saved state and set it to running
+		 * if the wakeup condition is true.
+		 */
+		if (!(wake_flags & WF_LOCK_SLEEPER)) {
+			if (p->saved_state & state) {
+				p->saved_state = TASK_RUNNING;
+				success = 1;
+			}
+		}
 		goto out;
+	}
+
+	/*
+	 * If this is a regular wakeup, then we can unconditionally
+	 * clear the saved state of a "lock sleeper".
+	 */
+	if (!(wake_flags & WF_LOCK_SLEEPER))
+		p->saved_state = TASK_RUNNING;
 
 	success = 1; /* we're going to change ->state */
 	cpu = task_cpu(p);
+	orig_cpu = cpu;
+	trace_off_mark_irq_dtl(0x502f, state);
+	trace_off_mark_irq_dtl(0x5030, state);
 
-	if (p->on_rq && ttwu_remote(p, wake_flags))
+	ret = ttwu_remote(p, wake_flags);
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+	if ( ret == 2)
+		goto out;
+#endif
+	if (p->on_rq && ret)
 		goto stat;
 
 #ifdef CONFIG_SMP
@@ -2701,7 +2989,12 @@ try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 		 * tries to wake up @prev. So bail and do a complete
 		 * remote wakeup.
 		 */
-		if (ttwu_activate_remote(p, wake_flags))
+		ret = ttwu_activate_remote(p, wake_flags);
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP
+		if (ret == 2)
+			goto out;
+#endif
+		if (ret)
 			goto stat;
 #else
 		cpu_relax();
@@ -2720,6 +3013,7 @@ try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 
 	cpu = select_task_rq(p, SD_BALANCE_WAKE, wake_flags);
 	if (task_cpu(p) != cpu) {
+		mt_try_to_wake_up(p, cpu);
 		wake_flags |= WF_MIGRATED;
 		set_task_cpu(p, cpu);
 	}
@@ -2729,43 +3023,16 @@ try_to_wake_up(struct task_struct *p, unsigned int state, int wake_flags)
 stat:
 	ttwu_stat(p, cpu, wake_flags);
 out:
+#ifdef CONFIG_EJ_SCHED_DEBUG
+	if (trace_cpu  &&
+	    (!sched_trcomm || !strncmp(p->comm, sched_trcomm, strlen(sched_trcomm)))) {
+		ksprintf("ttw:%s:%d:this=%d,orig=%d,cpu=%d\n", p->comm, p->pid, cpu, orig_cpu, task_cpu(p));
+	}
+#endif /* CONFIG_EJ_SCHED_DEBUG */
 	raw_spin_unlock_irqrestore(&p->pi_lock, flags);
 
+	trace_off_mark_irq_dtl(0x503f, state);
 	return success;
-}
-
-/**
- * try_to_wake_up_local - try to wake up a local task with rq lock held
- * @p: the thread to be awakened
- *
- * Put @p on the run-queue if it's not already there. The caller must
- * ensure that this_rq() is locked, @p is bound to this_rq() and not
- * the current task.
- */
-static void try_to_wake_up_local(struct task_struct *p)
-{
-	struct rq *rq = task_rq(p);
-
-	BUG_ON(rq != this_rq());
-	BUG_ON(p == current);
-	lockdep_assert_held(&rq->lock);
-
-	if (!raw_spin_trylock(&p->pi_lock)) {
-		raw_spin_unlock(&rq->lock);
-		raw_spin_lock(&p->pi_lock);
-		raw_spin_lock(&rq->lock);
-	}
-
-	if (!(p->state & TASK_NORMAL))
-		goto out;
-
-	if (!p->on_rq)
-		ttwu_activate(rq, p, ENQUEUE_WAKEUP);
-
-	ttwu_do_wakeup(rq, p, 0);
-	ttwu_stat(p, smp_processor_id(), 0);
-out:
-	raw_spin_unlock(&p->pi_lock);
 }
 
 /**
@@ -2781,9 +3048,22 @@ out:
  */
 int wake_up_process(struct task_struct *p)
 {
-	return try_to_wake_up(p, TASK_ALL, 0);
+	WARN_ON(task_is_stopped_or_traced(p));
+	return try_to_wake_up(p, TASK_NORMAL, 0);
 }
 EXPORT_SYMBOL(wake_up_process);
+
+/**
+ * wake_up_lock_sleeper - Wake up a specific process blocked on a "sleeping lock"
+ * @p: The process to be woken up.
+ *
+ * Same as wake_up_process() above, but wake_flags=WF_LOCK_SLEEPER to indicate
+ * the nature of the wakeup.
+ */
+int wake_up_lock_sleeper(struct task_struct *p)
+{
+	return try_to_wake_up(p, TASK_ALL, WF_LOCK_SLEEPER);
+}
 
 int wake_up_state(struct task_struct *p, unsigned int state)
 {
@@ -2800,6 +3080,9 @@ static void __sched_fork(struct task_struct *p)
 {
 	p->on_rq			= 0;
 
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	p->se.delta_exec		= 0;
+#endif
 	p->se.on_rq			= 0;
 	p->se.exec_start		= 0;
 	p->se.sum_exec_runtime		= 0;
@@ -2876,6 +3159,7 @@ void sched_fork(struct task_struct *p)
 	 * Silence PROVE_RCU.
 	 */
 	raw_spin_lock_irqsave(&p->pi_lock, flags);
+	mt_sched_fork(p, cpu);
 	set_task_cpu(p, cpu);
 	raw_spin_unlock_irqrestore(&p->pi_lock, flags);
 
@@ -2920,6 +3204,10 @@ void wake_up_new_task(struct task_struct *p)
 #endif
 
 	rq = __task_rq_lock(p);
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (!rt_prio(p->prio))
+		fair_inc_nr_queued();
+#endif /* CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC */
 	activate_task(rq, p, 0);
 	p->on_rq = 1;
 	trace_sched_wakeup_new(p, true);
@@ -3035,6 +3323,14 @@ static void finish_task_switch(struct rq *rq, struct task_struct *prev)
 	struct mm_struct *mm = rq->prev_mm;
 	long prev_state;
 
+#ifdef CONFIG_THREAD_MONITOR
+	{
+		int cpu = raw_smp_processor_id();
+		if (trace_cpu & (1 << cpu)) {
+			add_trace_entry(cpu, prev, current, get_wchan(prev));
+		}
+	}
+#endif
 	rq->prev_mm = NULL;
 
 	/*
@@ -3060,9 +3356,17 @@ static void finish_task_switch(struct rq *rq, struct task_struct *prev)
 	finish_lock_switch(rq, prev);
 
 	fire_sched_in_preempt_notifiers(current);
+	/*
+	 * We use mmdrop_delayed() here so we don't have to do the
+	 * full __mmdrop() when we are the last user.
+	 */
 	if (mm)
-		mmdrop(mm);
+		mmdrop_delayed(mm);
 	if (unlikely(prev_state == TASK_DEAD)) {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+		if (prev->sched_class == &fair_sched_class)
+			fair_dec_nr_queued();
+#endif
 		/*
 		 * Remove function-return probe instances associated with this
 		 * task and put them back on the free list.
@@ -3173,6 +3477,10 @@ context_switch(struct rq *rq, struct task_struct *prev,
 	 */
 #ifndef __ARCH_WANT_UNLOCKED_CTXSW
 	spin_release(&rq->lock.dep_map, 1, _THIS_IP_);
+#endif
+
+#ifdef CONFIG_KMC_PATCH
+	__kmc_schedule__(prev, next);
 #endif
 
 	/* Here we just switch the register state and the stack. */
@@ -3392,12 +3700,9 @@ calc_load_n(unsigned long load, unsigned long exp,
  * Once we've updated the global active value, we need to apply the exponential
  * weights adjusted to the number of cycles missed.
  */
-static void calc_global_nohz(unsigned long ticks)
+static void calc_global_nohz(void)
 {
 	long delta, active, n;
-
-	if (time_before(jiffies, calc_load_update))
-		return;
 
 	/*
 	 * If we crossed a calc_load_update boundary, make sure to fold
@@ -3410,31 +3715,25 @@ static void calc_global_nohz(unsigned long ticks)
 		atomic_long_add(delta, &calc_load_tasks);
 
 	/*
-	 * If we were idle for multiple load cycles, apply them.
+	 * It could be the one fold was all it took, we done!
 	 */
-	if (ticks >= LOAD_FREQ) {
-		n = ticks / LOAD_FREQ;
-
-		active = atomic_long_read(&calc_load_tasks);
-		active = active > 0 ? active * FIXED_1 : 0;
-
-		avenrun[0] = calc_load_n(avenrun[0], EXP_1, active, n);
-		avenrun[1] = calc_load_n(avenrun[1], EXP_5, active, n);
-		avenrun[2] = calc_load_n(avenrun[2], EXP_15, active, n);
-
-		calc_load_update += n * LOAD_FREQ;
-	}
+	if (time_before(jiffies, calc_load_update + 10))
+		return;
 
 	/*
-	 * Its possible the remainder of the above division also crosses
-	 * a LOAD_FREQ period, the regular check in calc_global_load()
-	 * which comes after this will take care of that.
-	 *
-	 * Consider us being 11 ticks before a cycle completion, and us
-	 * sleeping for 4*LOAD_FREQ + 22 ticks, then the above code will
-	 * age us 4 cycles, and the test in calc_global_load() will
-	 * pick up the final one.
+	 * Catch-up, fold however many we are behind still
 	 */
+	delta = jiffies - calc_load_update - 10;
+	n = 1 + (delta / LOAD_FREQ);
+
+	active = atomic_long_read(&calc_load_tasks);
+	active = active > 0 ? active * FIXED_1 : 0;
+
+	avenrun[0] = calc_load_n(avenrun[0], EXP_1, active, n);
+	avenrun[1] = calc_load_n(avenrun[1], EXP_5, active, n);
+	avenrun[2] = calc_load_n(avenrun[2], EXP_15, active, n);
+
+	calc_load_update += n * LOAD_FREQ;
 }
 #else
 static void calc_load_account_idle(struct rq *this_rq)
@@ -3446,7 +3745,7 @@ static inline long calc_load_fold_idle(void)
 	return 0;
 }
 
-static void calc_global_nohz(unsigned long ticks)
+static void calc_global_nohz(void)
 {
 }
 #endif
@@ -3474,8 +3773,6 @@ void calc_global_load(unsigned long ticks)
 {
 	long active;
 
-	calc_global_nohz(ticks);
-
 	if (time_before(jiffies, calc_load_update + 10))
 		return;
 
@@ -3487,6 +3784,16 @@ void calc_global_load(unsigned long ticks)
 	avenrun[2] = calc_load(avenrun[2], EXP_15, active);
 
 	calc_load_update += LOAD_FREQ;
+
+	/*
+	 * Account one period with whatever state we found before
+	 * folding in the nohz state and ageing the entire idle period.
+	 *
+	 * This avoids loosing a sample when we go idle between
+	 * calc_load_account_active() (10 ticks ago) and now and thus
+	 * under-accounting.
+	 */
+	calc_global_nohz();
 }
 
 /*
@@ -3582,7 +3889,11 @@ decay_load_missed(unsigned long load, unsigned long missed_updates, int idx)
  */
 static void update_cpu_load(struct rq *this_rq)
 {
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	unsigned long this_load = this_rq->rt.this_jiffy_runtime;
+#else
 	unsigned long this_load = this_rq->load.weight;
+#endif
 	unsigned long curr_jiffies = jiffies;
 	unsigned long pending_updates;
 	int i, scale;
@@ -3592,6 +3903,17 @@ static void update_cpu_load(struct rq *this_rq)
 	/* Avoid repeated calls on same jiffy, when moving in and out of idle */
 	if (curr_jiffies == this_rq->last_load_update_tick)
 		return;
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (this_rq->rt.rt_exec_start) {
+		this_load += this_rq->clock - this_rq->rt.rt_exec_start;
+		this_rq->rt.rt_exec_start = this_rq->clock;
+	}
+	this_rq->rt.this_jiffy_runtime = 0;
+	if (this_load > JIFFIES_TO_NS(1)) {
+		this_load = JIFFIES_TO_NS(1);
+	}
+#endif
 
 	pending_updates = curr_jiffies - this_rq->last_load_update_tick;
 	this_rq->last_load_update_tick = curr_jiffies;
@@ -3629,6 +3951,8 @@ static void update_cpu_load_active(struct rq *this_rq)
 
 #ifdef CONFIG_SMP
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
+
 /*
  * sched_exec - execve() is a valuable balancing opportunity, because at
  * this point the task has the smallest effective memory and cache footprint.
@@ -3654,6 +3978,8 @@ void sched_exec(void)
 unlock:
 	raw_spin_unlock_irqrestore(&p->pi_lock, flags);
 }
+
+#endif /* CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ */
 
 #endif
 
@@ -4058,6 +4384,8 @@ void thread_group_times(struct task_struct *p, cputime_t *ut, cputime_t *st)
 }
 #endif
 
+#ifndef CONFIG_EJ_SS_REDUCE_OS_TIMER_LOAD
+
 /*
  * This function gets called by the timer code, with HZ frequency.
  * We call it with interrupts disabled.
@@ -4083,6 +4411,75 @@ void scheduler_tick(void)
 	trigger_load_balance(rq, cpu);
 #endif
 }
+#else /* CONFIG_EJ_SS_REDUCE_OS_TIMER_LOAD */
+
+#ifdef CONFIG_PERF_COUNTERS
+#warning perf_event_task_tick() not supported for SimplifyScheduler
+#endif
+
+static DEFINE_PER_CPU(struct task_struct *, currs);
+void scheduler_tick(void)
+{
+	int cpu = smp_processor_id();
+	struct rq *rq = cpu_rq(cpu);
+	struct task_struct *curr = rq->curr;
+
+	/* task_tick_fair will be delayed until timer */
+	if (curr->sched_class == &rt_sched_class) {
+		if (curr->policy == SCHED_RR && raw_spin_trylock(&rq->lock)) {
+			curr->sched_class->task_tick(rq, curr, 0);
+			raw_spin_unlock(&rq->lock);
+		}
+	}
+	else if (curr != rq->idle) {
+		per_cpu(currs, cpu) = curr;
+#ifdef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
+#ifdef CONFIG_SMP
+		rq->idle_at_tick = 0;
+	}
+	else {
+		rq->idle_at_tick = 1;
+#endif
+#endif
+	}
+#ifndef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
+#ifdef CONFIG_SMP
+	rq->idle_at_tick = idle_cpu(cpu);
+	trigger_load_balance(rq, cpu);
+#endif
+#endif
+}
+
+void scheduler_tick_in_timer(void)
+{
+	int cpu = smp_processor_id();
+	struct rq *this_rq = cpu_rq(cpu);
+
+	update_rq_clock(this_rq);
+	update_cpu_load_active(this_rq);
+
+	/* Purpose of task_tick are:
+	 *  1. update_curr()
+	 *  2. update_entity_shares_tick()
+	 *  3. check_preempt_tick()
+	 * Here we donot intend call task_tick for non-rt task. Because:
+	 * this routine only invoked in TIMER_SOFTIRQ(if PREEMPT_FULL enable).
+	 * Since ksoftirqd is RT task,
+	 * not needed to check preemptiablity for non-rt task here.
+	 * what's more, when ksoftirqd grab CPU, original non-rt task will be
+	 * enqueued to rb tree(if still in RUNNING state), above functions will be
+	 * invoked here(dequeue_task).
+	 */
+
+#ifdef CONFIG_SMP
+#ifdef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
+	if (time_after_eq(jiffies, this_rq->next_balance))
+		run_rebalance_domains(NULL);
+#endif
+#endif
+}
+
+#endif
 
 notrace unsigned long get_parent_ip(unsigned long addr)
 {
@@ -4114,8 +4511,13 @@ void __kprobes add_preempt_count(int val)
 	DEBUG_LOCKS_WARN_ON((preempt_count() & PREEMPT_MASK) >=
 				PREEMPT_MASK - 10);
 #endif
-	if (preempt_count() == val)
-		trace_preempt_off(CALLER_ADDR0, get_parent_ip(CALLER_ADDR1));
+	if (preempt_count() == val) {
+		unsigned long ip = get_parent_ip(CALLER_ADDR1);
+#ifdef CONFIG_DEBUG_PREEMPT
+		current->preempt_disable_ip = ip;
+#endif
+		trace_preempt_off(CALLER_ADDR0, ip);
+	}
 }
 EXPORT_SYMBOL(add_preempt_count);
 
@@ -4157,6 +4559,13 @@ static noinline void __schedule_bug(struct task_struct *prev)
 	print_modules();
 	if (irqs_disabled())
 		print_irqtrace_events(prev);
+#ifdef DEBUG_PREEMPT
+	if (in_atomic_preempt_off()) {
+		pr_err("Preemption disabled at:");
+		print_ip_sym(current->preempt_disable_ip);
+		pr_cont("\n");
+	}
+#endif
 
 	if (regs)
 		show_regs(regs);
@@ -4182,6 +4591,126 @@ static inline void schedule_debug(struct task_struct *prev)
 	schedstat_inc(this_rq(), sched_count);
 }
 
+#if (defined(CONFIG_PREEMPT_RT_FULL) || defined(CONFIG_PREEMPT_LL)) && defined(CONFIG_SMP)
+#define MIGRATE_DISABLE_SET_AFFIN	(1<<30) /* Can't make a negative */
+#define migrate_disabled_updated(p)	((p)->migrate_disable & MIGRATE_DISABLE_SET_AFFIN)
+#define migrate_disable_count(p)	((p)->migrate_disable & ~MIGRATE_DISABLE_SET_AFFIN)
+
+static inline void update_migrate_disable(struct task_struct *p)
+{
+	const struct cpumask *mask;
+
+	if (likely(!p->migrate_disable))
+		return;
+
+	/* Did we already update affinity? */
+	if (unlikely(migrate_disabled_updated(p)))
+		return;
+
+	/*
+	 * Since this is always current we can get away with only locking
+	 * rq->lock, the ->cpus_allowed value can normally only be changed
+	 * while holding both p->pi_lock and rq->lock, but seeing that this
+	 * is current, we cannot actually be waking up, so all code that
+	 * relies on serialization against p->pi_lock is out of scope.
+	 *
+	 * Having rq->lock serializes us against things like
+	 * set_cpus_allowed_ptr() that can still happen concurrently.
+	 */
+	mask = tsk_cpus_allowed(p);
+
+	if (p->sched_class->set_cpus_allowed)
+		p->sched_class->set_cpus_allowed(p, mask);
+	p->rt.nr_cpus_allowed = cpumask_weight(mask);
+
+	/* Let migrate_enable know to fix things back up */
+	p->migrate_disable |= MIGRATE_DISABLE_SET_AFFIN;
+}
+
+void __migrate_disable(void)
+{
+	struct task_struct *p = current;
+
+	if (in_atomic()) {
+#ifdef CONFIG_SCHED_DEBUG
+		p->migrate_disable_atomic++;
+#endif
+		return;
+	}
+
+#ifdef CONFIG_SCHED_DEBUG
+	WARN_ON_ONCE(p->migrate_disable_atomic);
+#endif
+
+	preempt_disable();
+	if (p->migrate_disable) {
+		p->migrate_disable++;
+		preempt_enable();
+		return;
+	}
+
+	pin_current_cpu();
+	p->migrate_disable = 1;
+	preempt_enable();
+}
+EXPORT_SYMBOL(__migrate_disable);
+
+void __migrate_enable(void)
+{
+	struct task_struct *p = current;
+	const struct cpumask *mask;
+	unsigned long flags;
+	struct rq *rq;
+
+	if (in_atomic()) {
+#ifdef CONFIG_SCHED_DEBUG
+		p->migrate_disable_atomic--;
+#endif
+		return;
+	}
+
+#ifdef CONFIG_SCHED_DEBUG
+	WARN_ON_ONCE(p->migrate_disable_atomic);
+#endif
+	WARN_ON_ONCE(p->migrate_disable <= 0);
+
+	preempt_disable();
+	if (migrate_disable_count(p) > 1) {
+		p->migrate_disable--;
+		preempt_enable();
+		return;
+	}
+
+	if (unlikely(migrate_disabled_updated(p))) {
+		/*
+		 * Undo whatever update_migrate_disable() did, also see there
+		 * about locking.
+		 */
+		rq = this_rq();
+		raw_spin_lock_irqsave(&rq->lock, flags);
+
+		/*
+		 * Clearing migrate_disable causes tsk_cpus_allowed to
+		 * show the tasks original cpu affinity.
+		 */
+		p->migrate_disable = 0;
+		mask = tsk_cpus_allowed(p);
+		if (p->sched_class->set_cpus_allowed)
+			p->sched_class->set_cpus_allowed(p, mask);
+		p->rt.nr_cpus_allowed = cpumask_weight(mask);
+		raw_spin_unlock_irqrestore(&rq->lock, flags);
+	} else
+		p->migrate_disable = 0;
+
+	unpin_current_cpu();
+	preempt_enable();
+}
+EXPORT_SYMBOL(__migrate_enable);
+#else
+static inline void update_migrate_disable(struct task_struct *p) { }
+#define migrate_disabled_updated(p)		0
+#endif
+
 static void put_prev_task(struct rq *rq, struct task_struct *prev)
 {
 	if (prev->on_rq || rq->skip_clock_update < 0)
@@ -4198,6 +4727,7 @@ pick_next_task(struct rq *rq)
 	const struct sched_class *class;
 	struct task_struct *p;
 
+#ifndef CONFIG_EJ_SS_MISC
 	/*
 	 * Optimization: we know that if all tasks are in
 	 * the fair class we can call that function directly:
@@ -4207,6 +4737,7 @@ pick_next_task(struct rq *rq)
 		if (likely(p))
 			return p;
 	}
+#endif /* !CONFIG_EJ_SS_MISC */
 
 	for_each_class(class) {
 		p = class->pick_next_task(rq);
@@ -4241,6 +4772,8 @@ need_resched:
 
 	raw_spin_lock_irq(&rq->lock);
 
+	update_migrate_disable(prev);
+
 	switch_count = &prev->nivcsw;
 	if (prev->state && !(preempt_count() & PREEMPT_ACTIVE)) {
 		if (unlikely(signal_pending_state(prev->state, prev))) {
@@ -4248,19 +4781,6 @@ need_resched:
 		} else {
 			deactivate_task(rq, prev, DEQUEUE_SLEEP);
 			prev->on_rq = 0;
-
-			/*
-			 * If a worker went to sleep, notify and ask workqueue
-			 * whether it wants to wake up a task to maintain
-			 * concurrency.
-			 */
-			if (prev->flags & PF_WQ_WORKER) {
-				struct task_struct *to_wakeup;
-
-				to_wakeup = wq_worker_sleeping(prev, cpu);
-				if (to_wakeup)
-					try_to_wake_up_local(to_wakeup);
-			}
 		}
 		switch_count = &prev->nvcsw;
 	}
@@ -4294,15 +4814,29 @@ need_resched:
 
 	post_schedule(rq);
 
-	preempt_enable_no_resched();
+	__preempt_enable_no_resched();
+
+#ifdef CONFIG_SUBSYSTEM
+	if (unlikely(current->hook))
+		current->hook();
+#endif /* CONFIG_SUBSYSTEM */
+
 	if (need_resched())
 		goto need_resched;
 }
 
 static inline void sched_submit_work(struct task_struct *tsk)
 {
-	if (!tsk->state)
+	if (!tsk->state || tsk_is_pi_blocked(tsk))
 		return;
+
+	/*
+	 * If a worker went to sleep, notify and ask workqueue whether
+	 * it wants to wake up a task to maintain concurrency.
+	 */
+	if (tsk->flags & PF_WQ_WORKER)
+		wq_worker_sleeping(tsk);
+
 	/*
 	 * If we are going to sleep and we have plugged IO queued,
 	 * make sure to submit it to avoid deadlocks.
@@ -4311,14 +4845,36 @@ static inline void sched_submit_work(struct task_struct *tsk)
 		blk_schedule_flush_plug(tsk);
 }
 
+static inline void sched_update_worker(struct task_struct *tsk)
+{
+	if (tsk_is_pi_blocked(tsk))
+		return;
+
+	if (tsk->flags & PF_WQ_WORKER)
+		wq_worker_running(tsk);
+}
+
 asmlinkage void __sched schedule(void)
 {
 	struct task_struct *tsk = current;
 
 	sched_submit_work(tsk);
 	__schedule();
+	sched_update_worker(tsk);
 }
 EXPORT_SYMBOL(schedule);
+
+/**
+ * schedule_preempt_disabled - called with preemption disabled
+ *
+ * Returns with preemption disabled. Note: preempt_count must be 1
+ */
+void __sched schedule_preempt_disabled(void)
+{
+	__preempt_enable_no_resched();
+	schedule();
+	preempt_disable();
+}
 
 #ifdef CONFIG_MUTEX_SPIN_ON_OWNER
 
@@ -4391,7 +4947,16 @@ asmlinkage void __sched notrace preempt_schedule(void)
 
 	do {
 		add_preempt_count_notrace(PREEMPT_ACTIVE);
+		/*
+		 * The add/subtract must not be traced by the function
+		 * tracer. But we still want to account for the
+		 * preempt off latency tracer. Since the _notrace versions
+		 * of add/subtract skip the accounting for latency tracer
+		 * we must force it manually.
+		 */
+		start_critical_timings();
 		__schedule();
+		stop_critical_timings();
 		sub_preempt_count_notrace(PREEMPT_ACTIVE);
 
 		/*
@@ -4487,9 +5052,9 @@ EXPORT_SYMBOL(__wake_up);
 /*
  * Same as __wake_up but called with the spinlock in wait_queue_head_t held.
  */
-void __wake_up_locked(wait_queue_head_t *q, unsigned int mode)
+void __wake_up_locked(wait_queue_head_t *q, unsigned int mode, int nr)
 {
-	__wake_up_common(q, mode, 1, 0, NULL);
+	__wake_up_common(q, mode, nr, 0, NULL);
 }
 EXPORT_SYMBOL_GPL(__wake_up_locked);
 
@@ -4565,6 +5130,25 @@ void complete(struct completion *x)
 	spin_unlock_irqrestore(&x->wait.lock, flags);
 }
 EXPORT_SYMBOL(complete);
+
+/* for cpu_die() */
+void complete_nb(struct completion *x)
+{
+	unsigned long flags;
+	int locked;
+
+	locked = spin_trylock_irqsave(&x->wait.lock, flags);
+	if (!locked) {
+		printk("+");
+		while (!spin_trylock_irqsave(&x->wait.lock, flags)) {
+			cpu_relax();
+		}
+	}
+	x->done++;
+	__wake_up_common(&x->wait, TASK_NORMAL, 1, 0, NULL);
+	spin_unlock_irqrestore(&x->wait.lock, flags);
+}
+EXPORT_SYMBOL(complete_nb);
 
 /**
  * complete_all: - signals all threads waiting on this completion
@@ -4814,18 +5398,18 @@ long __sched sleep_on_timeout(wait_queue_head_t *q, long timeout)
 EXPORT_SYMBOL(sleep_on_timeout);
 
 #ifdef CONFIG_RT_MUTEXES
-
 /*
- * rt_mutex_setprio - set the current priority of a task
+ * task_setprio - set the current priority of a task
  * @p: task
  * @prio: prio value (kernel-internal form)
  *
  * This function changes the 'effective' priority of a task. It does
  * not touch ->normal_prio like __setscheduler().
  *
- * Used by the rt_mutex code to implement priority inheritance logic.
+ * Used by the rt_mutex code to implement priority inheritance
+ * logic. Call site only calls if the priority of the task changed.
  */
-void rt_mutex_setprio(struct task_struct *p, int prio)
+void task_setprio(struct task_struct *p, int prio)
 {
 	int oldprio, on_rq, running;
 	struct rq *rq;
@@ -4834,6 +5418,24 @@ void rt_mutex_setprio(struct task_struct *p, int prio)
 	BUG_ON(prio < 0 || prio > MAX_PRIO);
 
 	rq = __task_rq_lock(p);
+
+	/*
+	 * Idle task boosting is a nono in general. There is one
+	 * exception, when PREEMPT_RT and NOHZ is active:
+	 *
+	 * The idle task calls get_next_timer_interrupt() and holds
+	 * the timer wheel base->lock on the CPU and another CPU wants
+	 * to access the timer (probably to cancel it). We can safely
+	 * ignore the boosting request, as the idle CPU runs this code
+	 * with interrupts disabled and will complete the lock
+	 * protected section without being interrupted. So there is no
+	 * real need to boost.
+	 */
+	if (unlikely(p == rq->idle)) {
+		WARN_ON(p != rq->curr);
+		WARN_ON(p->pi_blocked_on);
+		goto out_unlock;
+	}
 
 	trace_sched_pi_setprio(p, prio);
 	oldprio = p->prio;
@@ -4858,9 +5460,9 @@ void rt_mutex_setprio(struct task_struct *p, int prio)
 		enqueue_task(rq, p, oldprio < prio ? ENQUEUE_HEAD : 0);
 
 	check_class_changed(rq, p, prev_class, oldprio);
+out_unlock:
 	__task_rq_unlock(rq);
 }
-
 #endif
 
 void set_user_nice(struct task_struct *p, long nice)
@@ -4995,7 +5597,13 @@ EXPORT_SYMBOL(task_nice);
  */
 int idle_cpu(int cpu)
 {
-	return cpu_curr(cpu) == cpu_rq(cpu)->idle;
+	struct rq *rq = cpu_rq(cpu);
+
+#ifdef CONFIG_SMP
+	return rq->curr == rq->idle && !rq->nr_running && !rq->wake_list;
+#else
+	return rq->curr == rq->idle && !rq->nr_running;
+#endif
 }
 
 /**
@@ -5016,20 +5624,25 @@ static struct task_struct *find_process_by_pid(pid_t pid)
 	return pid ? find_task_by_vpid(pid) : current;
 }
 
-/* Actually do priority change: must hold rq lock. */
-static void
-__setscheduler(struct rq *rq, struct task_struct *p, int policy, int prio)
+static void __setscheduler_params(struct task_struct *p, int policy, int prio)
 {
 	p->policy = policy;
 	p->rt_priority = prio;
 	p->normal_prio = normal_prio(p);
+	set_load_weight(p);
+}
+
+/* Actually do priority change: must hold rq lock. */
+static void
+__setscheduler(struct rq *rq, struct task_struct *p, int policy, int prio)
+{
+	__setscheduler_params(p, policy, prio);
 	/* we are holding p->pi_lock already */
 	p->prio = rt_mutex_getprio(p);
 	if (rt_prio(p->prio))
 		p->sched_class = &rt_sched_class;
 	else
 		p->sched_class = &fair_sched_class;
-	set_load_weight(p);
 }
 
 /*
@@ -5054,6 +5667,7 @@ static bool check_same_owner(struct task_struct *p)
 static int __sched_setscheduler(struct task_struct *p, int policy,
 				const struct sched_param *param, bool user)
 {
+	int newprio = MAX_RT_PRIO - 1 - param->sched_priority;
 	int retval, oldprio, oldpolicy = -1, on_rq, running;
 	unsigned long flags;
 	const struct sched_class *prev_class;
@@ -5149,11 +5763,13 @@ recheck:
 	}
 
 	/*
-	 * If not changing anything there's no need to proceed further:
+	 * If not changing anything there's no need to proceed
+	 * further, but store a possible modification of
+	 * reset_on_fork.
 	 */
 	if (unlikely(policy == p->policy && (!rt_policy(policy) ||
 			param->sched_priority == p->rt_priority))) {
-
+		p->sched_reset_on_fork = reset_on_fork;
 		__task_rq_unlock(rq);
 		raw_spin_unlock_irqrestore(&p->pi_lock, flags);
 		return 0;
@@ -5180,6 +5796,25 @@ recheck:
 		task_rq_unlock(rq, p, &flags);
 		goto recheck;
 	}
+
+	p->sched_reset_on_fork = reset_on_fork;
+	oldprio = p->prio;
+
+	/*
+	 * Special case for priority boosted tasks.
+	 *
+	 * If the new priority is lower or equal (user space view)
+	 * than the current (boosted) priority, we just store the new
+	 * normal parameters and do not touch the scheduler class and
+	 * the runqueue. This will be done when the task deboost
+	 * itself.
+	 */
+	if (rt_mutex_check_prio(p, newprio)) {
+		__setscheduler_params(p, policy, param->sched_priority);
+		task_rq_unlock(rq, p, &flags);
+		return 0;
+	}
+
 	on_rq = p->on_rq;
 	running = task_current(rq, p);
 	if (on_rq)
@@ -5187,16 +5822,28 @@ recheck:
 	if (running)
 		p->sched_class->put_prev_task(rq, p);
 
-	p->sched_reset_on_fork = reset_on_fork;
-
-	oldprio = p->prio;
 	prev_class = p->sched_class;
 	__setscheduler(rq, p, policy, param->sched_priority);
 
 	if (running)
 		p->sched_class->set_curr_task(rq);
-	if (on_rq)
-		activate_task(rq, p, 0);
+	if (on_rq) {
+		/*
+		 * We enqueue to tail when the priority of a task is
+		 * increased (user space view).
+		 */
+		activate_task(rq, p, oldprio <= p->prio ? ENQUEUE_HEAD : 0);
+	}
+
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	if (p->sched_class != prev_class) {
+		if (prev_class == &fair_sched_class) {
+			fair_dec_nr_queued();
+		} else if (p->sched_class == &fair_sched_class) {
+			fair_inc_nr_queued();
+		}
+	}
+#endif
 
 	check_class_changed(rq, p, prev_class, oldprio);
 	task_rq_unlock(rq, p, &flags);
@@ -5403,6 +6050,10 @@ again:
 			goto again;
 		}
 	}
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+	p->cpus_allowed_saved_valid = 0;
+	p->cpu_saved = -1;
+#endif /* CONFIG_SNSC_SAVE_AFFINITY */
 out_unlock:
 	free_cpumask_var(new_mask);
 out_free_cpus_allowed:
@@ -5529,7 +6180,7 @@ SYSCALL_DEFINE0(sched_yield)
 	__release(rq->lock);
 	spin_release(&rq->lock.dep_map, 1, _THIS_IP_);
 	do_raw_spin_unlock(&rq->lock);
-	preempt_enable_no_resched();
+	__preempt_enable_no_resched();
 
 	schedule();
 
@@ -5543,9 +6194,17 @@ static inline int should_resched(void)
 
 static void __cond_resched(void)
 {
-	add_preempt_count(PREEMPT_ACTIVE);
-	__schedule();
-	sub_preempt_count(PREEMPT_ACTIVE);
+	do {
+		add_preempt_count(PREEMPT_ACTIVE);
+		__schedule();
+		sub_preempt_count(PREEMPT_ACTIVE);
+		/*
+		 * Check again in case we missed a preemption
+		 * opportunity between schedule and now.
+		 */
+		barrier();
+
+	} while (need_resched());
 }
 
 int __sched _cond_resched(void)
@@ -5557,6 +6216,18 @@ int __sched _cond_resched(void)
 	return 0;
 }
 EXPORT_SYMBOL(_cond_resched);
+
+#ifdef CONFIG_EJ_IRQ_ENABLE_SCHED_RET_TO_USER
+asmlinkage void __sched schedule_ret_to_user(void)
+{
+	preempt_disable();
+	local_irq_enable();
+	local_irq_disable();
+	__preempt_enable_no_resched();
+
+	schedule();
+}
+#endif /* CONFIG_EJ_IRQ_ENABLE_SCHED_RET_TO_USER */
 
 /*
  * __cond_resched_lock() - if a reschedule is pending, drop the given lock,
@@ -5586,6 +6257,7 @@ int __cond_resched_lock(spinlock_t *lock)
 }
 EXPORT_SYMBOL(__cond_resched_lock);
 
+#ifndef CONFIG_PREEMPT_RT_FULL
 int __sched __cond_resched_softirq(void)
 {
 	BUG_ON(!in_softirq());
@@ -5599,6 +6271,7 @@ int __sched __cond_resched_softirq(void)
 	return 0;
 }
 EXPORT_SYMBOL(__cond_resched_softirq);
+#endif
 
 /**
  * yield - yield the current processor to other threads.
@@ -5608,8 +6281,18 @@ EXPORT_SYMBOL(__cond_resched_softirq);
  */
 void __sched yield(void)
 {
+#ifdef CONFIG_SNSC_SCHED_FIX_YIELD_FOR_RT_TASKS
+	if (!rt_task(current)) {
+		set_current_state(TASK_RUNNING);
+		sys_sched_yield();
+	} else {
+		set_current_state(TASK_INTERRUPTIBLE);
+		schedule_timeout(1);
+	}
+#else
 	set_current_state(TASK_RUNNING);
 	sys_sched_yield();
+#endif
 }
 EXPORT_SYMBOL(yield);
 
@@ -5845,7 +6528,7 @@ void show_state_filter(unsigned long state_filter)
 	printk(KERN_INFO
 		"  task                        PC stack   pid father\n");
 #endif
-	read_lock(&tasklist_lock);
+	rcu_read_lock();
 	do_each_thread(g, p) {
 		/*
 		 * reset the NMI-timeout, listing all files on a slow
@@ -5861,7 +6544,7 @@ void show_state_filter(unsigned long state_filter)
 #ifdef CONFIG_SCHED_DEBUG
 	sysrq_sched_debug_show();
 #endif
-	read_unlock(&tasklist_lock);
+	rcu_read_unlock();
 	/*
 	 * Only show locks if all tasks are dumped:
 	 */
@@ -5909,6 +6592,7 @@ void __cpuinit init_idle(struct task_struct *idle, int cpu)
 	rcu_read_unlock();
 
 	rq->curr = rq->idle = idle;
+	idle->on_rq = 1;
 #if defined(CONFIG_SMP)
 	idle->on_cpu = 1;
 #endif
@@ -5922,6 +6606,9 @@ void __cpuinit init_idle(struct task_struct *idle, int cpu)
 	 */
 	idle->sched_class = &idle_sched_class;
 	ftrace_graph_init_idle_task(idle, cpu);
+#if defined(CONFIG_SMP)
+	sprintf(idle->comm, "%s/%d", INIT_TASK_COMM, cpu);
+#endif
 }
 
 /*
@@ -5983,12 +6670,90 @@ static inline void sched_init_granularity(void)
 #ifdef CONFIG_SMP
 void do_set_cpus_allowed(struct task_struct *p, const struct cpumask *new_mask)
 {
-	if (p->sched_class && p->sched_class->set_cpus_allowed)
-		p->sched_class->set_cpus_allowed(p, new_mask);
-	else {
-		cpumask_copy(&p->cpus_allowed, new_mask);
+	if (!migrate_disabled_updated(p)) {
+		if (p->sched_class && p->sched_class->set_cpus_allowed)
+			p->sched_class->set_cpus_allowed(p, new_mask);
 		p->rt.nr_cpus_allowed = cpumask_weight(new_mask);
 	}
+	cpumask_copy(&p->cpus_allowed, new_mask);
+}
+
+static DEFINE_PER_CPU(struct cpumask, sched_cpumasks);
+static DEFINE_MUTEX(sched_down_mutex);
+static cpumask_t sched_down_cpumask;
+
+void tell_sched_cpu_down_begin(int cpu)
+{
+	mutex_lock(&sched_down_mutex);
+	cpumask_set_cpu(cpu, &sched_down_cpumask);
+	mutex_unlock(&sched_down_mutex);
+}
+
+void tell_sched_cpu_down_done(int cpu)
+{
+	mutex_lock(&sched_down_mutex);
+	cpumask_clear_cpu(cpu, &sched_down_cpumask);
+	mutex_unlock(&sched_down_mutex);
+}
+
+/**
+ * migrate_me - try to move the current task off this cpu
+ *
+ * Used by the pin_current_cpu() code to try to get tasks
+ * to move off the current CPU as it is going down.
+ * It will only move the task if the task isn't pinned to
+ * the CPU (with migrate_disable, affinity or THREAD_BOUND)
+ * and the task has to be in a RUNNING state. Otherwise the
+ * movement of the task will wake it up (change its state
+ * to running) when the task did not expect it.
+ *
+ * Returns 1 if it succeeded in moving the current task
+ *         0 otherwise.
+ */
+int migrate_me(void)
+{
+	struct task_struct *p = current;
+	struct migration_arg arg;
+	struct cpumask *cpumask;
+	struct cpumask *mask;
+	unsigned long flags;
+	unsigned int dest_cpu;
+	struct rq *rq;
+
+	/*
+	 * We can not migrate tasks bounded to a CPU or tasks not
+	 * running. The movement of the task will wake it up.
+	 */
+	if (p->flags & PF_THREAD_BOUND || p->state)
+		return 0;
+
+	mutex_lock(&sched_down_mutex);
+	rq = task_rq_lock(p, &flags);
+
+	cpumask = &__get_cpu_var(sched_cpumasks);
+	mask = &p->cpus_allowed;
+
+	cpumask_andnot(cpumask, mask, &sched_down_cpumask);
+
+	if (!cpumask_weight(cpumask)) {
+		/* It's only on this CPU? */
+		task_rq_unlock(rq, p, &flags);
+		mutex_unlock(&sched_down_mutex);
+		return 0;
+	}
+
+	dest_cpu = cpumask_any_and(cpu_active_mask, cpumask);
+
+	arg.task = p;
+	arg.dest_cpu = dest_cpu;
+
+	task_rq_unlock(rq, p, &flags);
+
+	stop_one_cpu(cpu_of(rq), migration_cpu_stop, &arg);
+	tlb_migrate_finish(p->mm);
+	mutex_unlock(&sched_down_mutex);
+
+	return 1;
 }
 
 /*
@@ -6039,7 +6804,7 @@ int set_cpus_allowed_ptr(struct task_struct *p, const struct cpumask *new_mask)
 	do_set_cpus_allowed(p, new_mask);
 
 	/* Can the task run on the task's current CPU? If so, we're done */
-	if (cpumask_test_cpu(task_cpu(p), new_mask))
+	if (cpumask_test_cpu(task_cpu(p), new_mask) || __migrate_disabled(p))
 		goto out;
 
 	dest_cpu = cpumask_any_and(cpu_active_mask, new_mask);
@@ -6073,6 +6838,9 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
 {
 	struct rq *rq_dest, *rq_src;
 	int ret = 0;
+#ifdef CONFIG_EJ_SEQ_RQ_LOCK
+	unsigned long flags;
+#endif
 
 	if (unlikely(!cpu_active(dest_cpu)))
 		return ret;
@@ -6081,12 +6849,16 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
 	rq_dest = cpu_rq(dest_cpu);
 
 	raw_spin_lock(&p->pi_lock);
+#ifndef CONFIG_EJ_SEQ_RQ_LOCK
 	double_rq_lock(rq_src, rq_dest);
+#else
+	raw_spin_lock_irqsave(&rq_src->lock, flags);
+#endif
 	/* Already moved. */
 	if (task_cpu(p) != src_cpu)
 		goto done;
 	/* Affinity changed (again). */
-	if (!cpumask_test_cpu(dest_cpu, &p->cpus_allowed))
+	if (!cpumask_test_cpu(dest_cpu, tsk_cpus_allowed(p)))
 		goto fail;
 
 	/*
@@ -6095,14 +6867,37 @@ static int __migrate_task(struct task_struct *p, int src_cpu, int dest_cpu)
 	 */
 	if (p->on_rq) {
 		deactivate_task(rq_src, p, 0);
+#ifdef CONFIG_EJ_SEQ_RQ_LOCK
+		p->on_rq = 0;
+#endif
+		mt___migrate_task(p, dest_cpu);
 		set_task_cpu(p, dest_cpu);
+#ifndef CONFIG_EJ_SEQ_RQ_LOCK
 		activate_task(rq_dest, p, 0);
 		check_preempt_curr(rq_dest, p, 0);
+#else
+		raw_spin_unlock_irqrestore(&rq_src->lock, flags);
+
+		raw_spin_lock_irqsave(&rq_dest->lock, flags);
+		if ((task_cpu(p) == dest_cpu) && !p->on_rq) {
+			activate_task(rq_dest, p, 0);
+			p->on_rq = 1;
+			check_preempt_curr(rq_dest, p, 0);
+		}
+		raw_spin_unlock_irqrestore(&rq_dest->lock, flags);
+		ret = 1;
+		goto out2;
+#endif
 	}
 done:
 	ret = 1;
 fail:
+#ifndef CONFIG_EJ_SEQ_RQ_LOCK
 	double_rq_unlock(rq_src, rq_dest);
+#else
+	raw_spin_unlock_irqrestore(&rq_src->lock, flags);
+out2:
+#endif
 	raw_spin_unlock(&p->pi_lock);
 	return ret;
 }
@@ -6128,6 +6923,8 @@ static int migration_cpu_stop(void *data)
 
 #ifdef CONFIG_HOTPLUG_CPU
 
+static DEFINE_PER_CPU(struct mm_struct *, idle_last_mm);
+
 /*
  * Ensures that the idle task is using init_mm right before its cpu goes
  * offline.
@@ -6140,7 +6937,12 @@ void idle_task_exit(void)
 
 	if (mm != &init_mm)
 		switch_mm(mm, &init_mm, current);
-	mmdrop(mm);
+
+	/*
+	 * Defer the cleanup to an alive cpu. On RT we can neither
+	 * call mmdrop() nor mmdrop_delayed() from here.
+	 */
+	per_cpu(idle_last_mm, smp_processor_id()) = mm;
 }
 
 /*
@@ -6457,6 +7259,12 @@ migration_call(struct notifier_block *nfb, unsigned long action, void *hcpu)
 
 		migrate_nr_uninterruptible(rq);
 		calc_global_load_remove(rq);
+		break;
+	case CPU_DEAD:
+		if (per_cpu(idle_last_mm, cpu)) {
+			mmdrop(per_cpu(idle_last_mm, cpu));
+			per_cpu(idle_last_mm, cpu) = NULL;
+		}
 		break;
 #endif
 	}
@@ -7164,6 +7972,8 @@ build_sched_groups(struct sched_domain *sd, int cpu)
  */
 static void init_sched_groups_power(int cpu, struct sched_domain *sd)
 {
+	/* CPU Power info will not be used under EJ_SS_REFINE_CPU_LOAD_CALC */
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	struct sched_group *sg = sd->groups;
 
 	WARN_ON(!sd || !sg);
@@ -7177,6 +7987,7 @@ static void init_sched_groups_power(int cpu, struct sched_domain *sd)
 		return;
 
 	update_group_power(sd, cpu);
+#endif
 }
 
 /*
@@ -7221,11 +8032,8 @@ int sched_domain_level_max;
 
 static int __init setup_relax_domain_level(char *str)
 {
-	unsigned long val;
-
-	val = simple_strtoul(str, NULL, 0);
-	if (val < sched_domain_level_max)
-		default_relax_domain_level = val;
+	if (kstrtoint(str, 0, &default_relax_domain_level))
+		pr_warn("Unable to set relax_domain_level\n");
 
 	return 1;
 }
@@ -7418,7 +8226,6 @@ struct sched_domain *build_sched_domain(struct sched_domain_topology_level *tl,
 	if (!sd)
 		return child;
 
-	set_domain_attribute(sd, attr);
 	cpumask_and(sched_domain_span(sd), cpu_map, tl->mask(cpu));
 	if (child) {
 		sd->level = child->level + 1;
@@ -7426,6 +8233,7 @@ struct sched_domain *build_sched_domain(struct sched_domain_topology_level *tl,
 		child->parent = sd;
 	}
 	sd->child = child;
+	set_domain_attribute(sd, attr);
 
 	return sd;
 }
@@ -7784,34 +8592,66 @@ int __init sched_create_sysfs_power_savings_entries(struct sysdev_class *cls)
 }
 #endif /* CONFIG_SCHED_MC || CONFIG_SCHED_SMT */
 
+static int num_cpus_frozen;	/* used to mark begin/end of suspend/resume */
+
 /*
  * Update cpusets according to cpu_active mask.  If cpusets are
  * disabled, cpuset_update_active_cpus() becomes a simple wrapper
  * around partition_sched_domains().
+ *
+ * If we come here as part of a suspend/resume, don't touch cpusets because we
+ * want to restore it back to its original state upon resume anyway.
  */
 static int cpuset_cpu_active(struct notifier_block *nfb, unsigned long action,
 			     void *hcpu)
 {
-	switch (action & ~CPU_TASKS_FROZEN) {
+	switch (action) {
+	case CPU_ONLINE_FROZEN:
+	case CPU_DOWN_FAILED_FROZEN:
+
+		/*
+		 * num_cpus_frozen tracks how many CPUs are involved in suspend
+		 * resume sequence. As long as this is not the last online
+		 * operation in the resume sequence, just build a single sched
+		 * domain, ignoring cpusets.
+		 */
+		num_cpus_frozen--;
+		if (likely(num_cpus_frozen)) {
+			partition_sched_domains(1, NULL, NULL);
+			break;
+		}
+
+		/*
+		 * This is the last CPU online operation. So fall through and
+		 * restore the original sched domains by considering the
+		 * cpuset configurations.
+		 */
+
 	case CPU_ONLINE:
 	case CPU_DOWN_FAILED:
 		cpuset_update_active_cpus();
-		return NOTIFY_OK;
+		break;
 	default:
 		return NOTIFY_DONE;
 	}
+	return NOTIFY_OK;
 }
 
 static int cpuset_cpu_inactive(struct notifier_block *nfb, unsigned long action,
 			       void *hcpu)
 {
-	switch (action & ~CPU_TASKS_FROZEN) {
+	switch (action) {
 	case CPU_DOWN_PREPARE:
 		cpuset_update_active_cpus();
-		return NOTIFY_OK;
+		break;
+	case CPU_DOWN_PREPARE_FROZEN:
+		num_cpus_frozen++;
+		partition_sched_domains(1, NULL, NULL);
+		break;
 	default:
 		return NOTIFY_DONE;
 	}
+	return NOTIFY_OK;
 }
 
 static int update_runtime(struct notifier_block *nfb,
@@ -7915,6 +8755,7 @@ static void init_rt_rq(struct rt_rq *rt_rq, struct rq *rq)
 	/* delimiter for bitsearch: */
 	__set_bit(MAX_RT_PRIO, array->bitmap);
 
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
 #if defined CONFIG_SMP || defined CONFIG_RT_GROUP_SCHED
 	rt_rq->highest_prio.curr = MAX_RT_PRIO;
 #ifdef CONFIG_SMP
@@ -7926,6 +8767,7 @@ static void init_rt_rq(struct rt_rq *rt_rq, struct rq *rq)
 	rt_rq->overloaded = 0;
 	plist_head_init_raw(&rt_rq->pushable_tasks, &rq->lock);
 #endif
+#endif
 
 	rt_rq->rt_time = 0;
 	rt_rq->rt_throttled = 0;
@@ -7935,6 +8777,10 @@ static void init_rt_rq(struct rt_rq *rt_rq, struct rq *rq)
 #ifdef CONFIG_RT_GROUP_SCHED
 	rt_rq->rt_nr_boosted = 0;
 	rt_rq->rq = rq;
+#endif
+#ifdef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
+	rq->rt.rt_exec_start = 0;
+	rq->rt.this_jiffy_runtime = 0;
 #endif
 }
 
@@ -8125,7 +8971,9 @@ void __init sched_init(void)
 #endif
 
 #ifdef CONFIG_SMP
+#ifndef CONFIG_EJ_LOAD_BALANCE_IN_TIMER_SOFTIRQ
 	open_softirq(SCHED_SOFTIRQ, run_rebalance_domains);
+#endif
 #endif
 
 #ifdef CONFIG_RT_MUTEXES
@@ -8175,7 +9023,8 @@ void __init sched_init(void)
 #ifdef CONFIG_DEBUG_SPINLOCK_SLEEP
 static inline int preempt_count_equals(int preempt_offset)
 {
-	int nested = (preempt_count() & ~PREEMPT_ACTIVE) + rcu_preempt_depth();
+	int nested = (preempt_count() & ~PREEMPT_ACTIVE) +
+		sched_rcu_preempt_depth();
 
 	return (nested == preempt_offset);
 }
@@ -8203,6 +9052,13 @@ void __might_sleep(const char *file, int line, int preempt_offset)
 	debug_show_held_locks(current);
 	if (irqs_disabled())
 		print_irqtrace_events(current);
+#ifdef DEBUG_PREEMPT
+	if (!preempt_count_equals(preempt_offset)) {
+		pr_err("Preemption disabled at:");
+		print_ip_sym(current->preempt_disable_ip);
+		pr_cont("\n");
+	}
+#endif
 	dump_stack();
 #endif
 }
@@ -8232,6 +9088,9 @@ void normalize_rt_tasks(void)
 {
 	struct task_struct *g, *p;
 	unsigned long flags;
+#ifdef CONFIG_EJ_TASK_QUEUE_TRYLOCK
+	unsigned long flags2;
+#endif
 	struct rq *rq;
 
 	read_lock_irqsave(&tasklist_lock, flags);
@@ -8259,13 +9118,21 @@ void normalize_rt_tasks(void)
 			continue;
 		}
 
+#ifndef CONFIG_EJ_TASK_QUEUE_TRYLOCK
 		raw_spin_lock(&p->pi_lock);
 		rq = __task_rq_lock(p);
+#else
+		rq = task_rq_lock(p, &flags2);
+#endif
 
 		normalize_task(rq, p);
 
+#ifndef CONFIG_EJ_TASK_QUEUE_TRYLOCK
 		__task_rq_unlock(rq);
 		raw_spin_unlock(&p->pi_lock);
+#else
+		task_rq_unlock(rq, p, &flags2);
+#endif
 	} while_each_thread(g, p);
 
 	read_unlock_irqrestore(&tasklist_lock, flags);
@@ -8549,6 +9416,7 @@ void sched_destroy_group(struct task_group *tg)
  */
 void sched_move_task(struct task_struct *tsk)
 {
+	struct task_group *tg;
 	int on_rq, running;
 	unsigned long flags;
 	struct rq *rq;
@@ -8562,6 +9430,12 @@ void sched_move_task(struct task_struct *tsk)
 		dequeue_task(rq, tsk, 0);
 	if (unlikely(running))
 		tsk->sched_class->put_prev_task(rq, tsk);
+
+	tg = container_of(task_subsys_state_check(tsk, cpu_cgroup_subsys_id,
+				lockdep_is_held(&tsk->sighand->siglock)),
+			  struct task_group, css);
+	tg = autogroup_task_group(tsk, tg);
+	tsk->sched_task_group = tg;
 
 #ifdef CONFIG_FAIR_GROUP_SCHED
 	if (tsk->sched_class->task_move_group)
@@ -8835,6 +9709,7 @@ int sched_rt_can_attach(struct task_group *tg, struct task_struct *tsk)
 }
 
 #else /* !CONFIG_RT_GROUP_SCHED */
+#ifndef CONFIG_EJ_SS_MISC
 static int sched_rt_global_constraints(void)
 {
 	unsigned long flags;
@@ -8862,8 +9737,10 @@ static int sched_rt_global_constraints(void)
 
 	return 0;
 }
+#endif /* !CONFIG_EJ_SS_MISC */
 #endif /* CONFIG_RT_GROUP_SCHED */
 
+#ifndef  CONFIG_EJ_SS_MISC
 int sched_rt_handler(struct ctl_table *table, int write,
 		void __user *buffer, size_t *lenp,
 		loff_t *ppos)
@@ -8893,6 +9770,7 @@ int sched_rt_handler(struct ctl_table *table, int write,
 
 	return ret;
 }
+#endif /* !CONFIG_EJ_SS_MISC */
 
 #ifdef CONFIG_CGROUP_SCHED
 
@@ -8928,6 +9806,22 @@ cpu_cgroup_destroy(struct cgroup_subsys *ss, struct cgroup *cgrp)
 
 	sched_destroy_group(tg);
 }
+
+#ifdef CONFIG_ANDROID
+static int
+cpu_cgroup_allow_attach(struct cgroup *cgrp, struct task_struct *tsk)
+{
+	const struct cred *cred = current_cred(), *tcred;
+
+	tcred = __task_cred(tsk);
+
+	if ((current != tsk) && !capable(CAP_SYS_NICE) &&
+	    cred->euid != tcred->uid && cred->euid != tcred->suid)
+		return -EACCES;
+
+	return 0;
+}
+#endif
 
 static int
 cpu_cgroup_can_attach_task(struct cgroup *cgrp, struct task_struct *tsk)
@@ -9034,6 +9928,9 @@ struct cgroup_subsys cpu_cgroup_subsys = {
 	.name		= "cpu",
 	.create		= cpu_cgroup_create,
 	.destroy	= cpu_cgroup_destroy,
+#ifdef CONFIG_ANDROID
+	.allow_attach	= cpu_cgroup_allow_attach,
+#endif
 	.can_attach_task = cpu_cgroup_can_attach_task,
 	.attach_task	= cpu_cgroup_attach_task,
 	.exit		= cpu_cgroup_exit,
@@ -9321,3 +10218,192 @@ struct cgroup_subsys cpuacct_subsys = {
 };
 #endif	/* CONFIG_CGROUP_CPUACCT */
 
+#ifdef CONFIG_SNSC_SET_THREAD_PRIORITY
+int
+set_thread_priority(int policy, int prio)
+{
+	struct sched_param priority   = { .sched_priority = prio };
+	struct sched_param normal_pry = { .sched_priority = 0 };
+	int rtn = 0;
+
+	if (policy != SCHED_NORMAL){
+	rtn = sched_setscheduler(current, policy, &priority);
+	} else {
+		rtn = sched_setscheduler(current, policy, &normal_pry);
+		if (rtn != 0)
+			goto exit;
+
+		set_user_nice(current, prio);
+	}
+exit:
+	return rtn;
+}
+EXPORT_SYMBOL_GPL(set_thread_priority);
+#endif /* CONFIG_SNSC_SET_THREAD_PRIORITY */
+
+static DEFINE_MUTEX(kernel_trace_mutex);
+static int kernel_trace_refcount;
+
+/**
+ * clear_kernel_trace_flag_all_tasks - clears all TIF_KERNEL_TRACE thread flags.
+ *
+ * This function iterates on all threads in the system to clear their
+ * TIF_KERNEL_TRACE flag. Setting the TIF_KERNEL_TRACE flag with the
+ * tasklist_lock held in copy_process() makes sure that once we finish clearing
+ * the thread flags, all threads have their flags cleared.
+ */
+void clear_kernel_trace_flag_all_tasks(void)
+{
+	struct task_struct *p;
+	struct task_struct *t;
+
+	mutex_lock(&kernel_trace_mutex);
+	if (--kernel_trace_refcount)
+		goto end;
+	read_lock(&tasklist_lock);
+	do_each_thread(p, t) {
+		clear_tsk_thread_flag(t, TIF_KERNEL_TRACE);
+	} while_each_thread(p, t);
+	read_unlock(&tasklist_lock);
+end:
+	mutex_unlock(&kernel_trace_mutex);
+}
+EXPORT_SYMBOL_GPL(clear_kernel_trace_flag_all_tasks);
+
+/**
+ * set_kernel_trace_flag_all_tasks - sets all TIF_KERNEL_TRACE thread flags.
+ *
+ * This function iterates on all threads in the system to set their
+ * TIF_KERNEL_TRACE flag. Setting the TIF_KERNEL_TRACE flag with the
+ * tasklist_lock held in copy_process() makes sure that once we finish setting
+ * the thread flags, all threads have their flags set.
+ */
+void set_kernel_trace_flag_all_tasks(void)
+{
+	struct task_struct *p;
+	struct task_struct *t;
+
+	mutex_lock(&kernel_trace_mutex);
+	if (kernel_trace_refcount++)
+		goto end;
+	read_lock(&tasklist_lock);
+	do_each_thread(p, t) {
+		set_tsk_thread_flag(t, TIF_KERNEL_TRACE);
+	} while_each_thread(p, t);
+	read_unlock(&tasklist_lock);
+end:
+	mutex_unlock(&kernel_trace_mutex);
+}
+EXPORT_SYMBOL_GPL(set_kernel_trace_flag_all_tasks);
+
+#ifdef CONFIG_EXCEPTION_MONITOR
+/* Stop all tasks running with the given mm, except for the calling task.  */
+int stop_all_threads_timeout(struct mm_struct *mm, long timeout_msec)
+{
+	struct task_struct *g, *p;
+	int all_stopped = 0;
+	unsigned long end_time;
+	int ret = 0;
+
+	set_bit(MMF_STOPPING_SIBLINGS_BIT, &mm->flags);
+	read_lock(&tasklist_lock);
+	do_each_thread(g,p) {
+		if (p->mm == mm && p != current && p->state != TASK_STOPPED) {
+			send_sig (SIGSTOP, p, 1);
+		}
+	}while_each_thread(g,p);
+
+	/* Now wait for every task to cease running.  */
+	/* Beware: this loop might not terminate in the case of a malicious
+	   program sending SIGCONT to threads.  But it is still killable, and
+	   only moderately disruptive (because of the tasklist_lock).  */
+	/* Ignore uninterruptible tasks because they may not respond
+	   to the signal for unacceptably long period.	Instead, wait
+	   for them with a timeout in the latter loop */
+	for (;;) {
+		all_stopped = 1;
+		do_each_thread(g,p) {
+			if (p->mm == mm && p != current
+			    && p->state != TASK_STOPPED
+			    && p->state != TASK_UNINTERRUPTIBLE) {
+				all_stopped = 0;
+				break;
+			}
+		}while_each_thread(g,p);
+		if (all_stopped)
+			break;
+		read_unlock(&tasklist_lock);
+		set_current_state(TASK_UNINTERRUPTIBLE);
+		schedule_timeout(1);
+		read_lock(&tasklist_lock);
+	}
+
+	/* Wait (with timeout) for uninterruptible tasks to cease running.  */
+	end_time = jiffies + msecs_to_jiffies(timeout_msec);
+	for (;;) {
+		all_stopped = 1;
+		do_each_thread(g,p) {
+			if (p->mm == mm && p != current
+			    && p->state != TASK_STOPPED) {
+				all_stopped = 0;
+				break;
+			}
+		}while_each_thread(g,p);
+		if (all_stopped)
+			break;
+		if (timeout_msec >= 0 && time_before(end_time, jiffies)) {
+			ret = -ETIMEDOUT;
+			break;
+		}
+		read_unlock(&tasklist_lock);
+		set_current_state(TASK_UNINTERRUPTIBLE);
+		schedule_timeout(1);
+		read_lock(&tasklist_lock);
+	}
+
+#ifdef CONFIG_SMP
+	/* Make sure they've all gotten off their CPUs.  */
+	do_each_thread(g,p) {
+		if (p->mm == mm && p != current
+		    && p->state != TASK_UNINTERRUPTIBLE)
+			wait_task_inactive(p, 0);
+	}while_each_thread(g,p);
+#endif
+	read_unlock(&tasklist_lock);
+	clear_bit(MMF_STOPPING_SIBLINGS_BIT, &mm->flags);
+	return ret;
+}
+
+/* Restart all the tasks with the given mm.  Hope none of them were in state
+   TASK_STOPPED for some other reason...  */
+void start_all_threads(struct mm_struct *mm)
+{
+	struct task_struct *g, *p;
+
+	read_lock(&tasklist_lock);
+	do_each_thread(g,p) {
+		if (p->mm == mm && p != current) {
+			send_sig (SIGCONT, p, 1);
+		}
+	}while_each_thread(g,p);
+	read_unlock(&tasklist_lock);
+}
+#endif
+
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+int restore_task_cpu(struct task_struct *p, int cpu)
+{
+	struct rq *rq;
+	unsigned long flags;
+	int done;
+
+	done = 0;
+	rq = task_rq_lock(p, &flags);
+	if (!p->on_rq && !task_running(rq, p)) {
+		set_task_cpu(p, cpu);
+		done = 1;
+	}
+	task_rq_unlock(rq, p, &flags);
+	return done;
+}
+#endif /* CONFIG_SNSC_SAVE_AFFINITY */

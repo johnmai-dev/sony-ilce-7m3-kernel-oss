@@ -2212,6 +2212,39 @@ config FB_DA8XX
 	  found on DA8xx/OMAP-L1xx SoCs.
 	  If unsure, say N.
 
+config FB_NE1
+	tristate "NE1 framebuffer driver"
+	depends on FB && ARCH_NE1
+	select FB_CFB_FILLRECT
+	select FB_CFB_COPYAREA
+	select FB_CFB_IMAGEBLIT
+
+config FB_NE1_LCD
+	bool "NE1 output LCD"
+	depends on FB_NE1
+	---help---
+	Say Y here to enable LCD Panel.
+	Say N here to enable TFT Panel (Output analog RGB connector).
+
+choice
+	depends on FB_NE1
+	prompt "Default Resolution"
+	default FB_NE1_RES_VGA
+
+config FB_NE1_RES_VGA
+	bool "VGA(640x480)"
+
+config FB_NE1_RES_SVGA
+	bool "SVGA(800x600)"
+
+config FB_NE1_RES_XGA
+	bool "XGA(1024x768)"
+
+config FB_NE1_RES_WXGA
+	bool "WXGA(1280x768)"
+
+endchoice
+
 config FB_VIRTUAL
 	tristate "Virtual Frame Buffer support (ONLY FOR TESTING!)"
 	depends on FB

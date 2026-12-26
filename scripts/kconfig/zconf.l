@@ -299,17 +299,29 @@ void zconf_initscan(const char *name)
 void zconf_nextfile(const char *name)
 {
 	struct file *iter;
-	struct file *file = file_lookup(name);
-	struct buffer *buf = malloc(sizeof(*buf));
-	memset(buf, 0, sizeof(*buf));
+	struct file *file;
+	struct buffer *buf;
+	const char *file_name = sym_expand_string_value(name);
 
-	current_buf->state = YY_CURRENT_BUFFER;
-	yyin = zconf_fopen(file->name);
+	yyin = zconf_fopen(file_name);
 	if (!yyin) {
+#if 0
 		printf("%s:%d: can't open file \"%s\"\n",
-		    zconf_curname(), zconf_lineno(), file->name);
+		    zconf_curname(), zconf_lineno(), file_name);
+		free((void *)file_name);
 		exit(1);
+#else
+		printf("%s:%d: can't open file \"%s\" -- IGNORED.\n",
+		    zconf_curname(), zconf_lineno(), file_name);
+		free((void *)file_name);
+		return;
+#endif
 	}
+	free((void *)file_name);
+	file = file_lookup(name);
+	buf = malloc(sizeof(*buf));
+	memset(buf, 0, sizeof(*buf));
+	current_buf->state = YY_CURRENT_BUFFER;
 	yy_switch_to_buffer(yy_create_buffer(yyin, YY_BUF_SIZE));
 	buf->parent = current_buf;
 	current_buf = buf;

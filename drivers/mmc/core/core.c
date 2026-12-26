@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/mmc/core/core.c
  *
@@ -1650,6 +1651,9 @@ void mmc_start_host(struct mmc_host *host)
 
 void mmc_stop_host(struct mmc_host *host)
 {
+#ifdef CONFIG_ARCH_EMXX
+	int i;
+#endif
 #ifdef CONFIG_MMC_DEBUG
 	unsigned long flags;
 	spin_lock_irqsave(&host->lock, flags);
@@ -1679,7 +1683,12 @@ void mmc_stop_host(struct mmc_host *host)
 	}
 	mmc_bus_put(host);
 
+#ifdef CONFIG_ARCH_EMXX
+	for (i = 0; i < host->card_num; i++)
+		BUG_ON(host->card[i]);
+#else
 	BUG_ON(host->card);
+#endif
 
 	mmc_power_off(host);
 }
@@ -1758,7 +1767,11 @@ EXPORT_SYMBOL(mmc_card_sleep);
 
 int mmc_card_can_sleep(struct mmc_host *host)
 {
+#ifdef CONFIG_ARCH_EMXX
+	struct mmc_card *card = host->card[0];
+#else
 	struct mmc_card *card = host->card;
+#endif
 
 	if (card && mmc_card_mmc(card) && card->ext_csd.rev >= 3)
 		return 1;
@@ -1821,19 +1834,35 @@ int mmc_resume_host(struct mmc_host *host)
 	mmc_bus_get(host);
 	if (host->bus_ops && !host->bus_dead) {
 		if (!mmc_card_keep_power(host)) {
+#ifdef CONFIG_ARCH_EMXX
+			mmc_claim_host(host);
+#endif
 			mmc_power_up(host);
 			mmc_select_voltage(host, host->ocr);
+#ifdef CONFIG_ARCH_EMXX
+			mmc_release_host(host);
+#endif
 			/*
 			 * Tell runtime PM core we just powered up the card,
 			 * since it still believes the card is powered off.
 			 * Note that currently runtime PM is only enabled
 			 * for SDIO cards that are MMC_CAP_POWER_OFF_CARD
 			 */
+#ifdef CONFIG_ARCH_EMXX
+			if (mmc_card_sdio(host->card[0]) &&
+#else
 			if (mmc_card_sdio(host->card) &&
+#endif
 			    (host->caps & MMC_CAP_POWER_OFF_CARD)) {
+#ifdef CONFIG_ARCH_EMXX
+				pm_runtime_disable(&(host->card[0])->dev);
+				pm_runtime_set_active(&(host->card[0])->dev);
+				pm_runtime_enable(&(host->card[0])->dev);
+#else
 				pm_runtime_disable(&host->card->dev);
 				pm_runtime_set_active(&host->card->dev);
 				pm_runtime_enable(&host->card->dev);
+#endif
 			}
 		}
 		BUG_ON(!host->bus_ops->resume);
@@ -1940,6 +1969,10 @@ static void __exit mmc_exit(void)
 	mmc_unregister_host_class();
 	mmc_unregister_bus();
 	destroy_workqueue(workqueue);
+#ifdef CONFIG_SNSC_MMC_CORE_MEMORY_LEAK_FIX
+	mmc_destroy_idr();
+#endif
+
 }
 
 subsys_initcall(mmc_init);

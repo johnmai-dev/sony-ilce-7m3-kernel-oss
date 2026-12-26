@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/head.S
  *
@@ -22,7 +23,7 @@
 #include <asm/thread_info.h>
 #include <asm/system.h>
 
-#ifdef CONFIG_DEBUG_LL
+#if defined(CONFIG_DEBUG_LL) || defined(CONFIG_LOCK_STAT)
 #include <mach/debug-macro.S>
 #endif
 
@@ -38,11 +39,36 @@
 #error KERNEL_RAM_VADDR must start at 0xXXXX8000
 #endif
 
+#ifdef CONFIG_EJ_STATIC_VECTOR_PAGE
+# define PGTBL_AREA_SIZE	(SZ_4K+SZ_4K+SZ_16K)
+#else
+# define PGTBL_AREA_SIZE	(SZ_16K)
+#endif
+	.globl	pgtbl_area_size
+	.equ	pgtbl_area_size, PGTBL_AREA_SIZE
+
+#define PGTBL_AREA_BEGIN	(KERNEL_RAM_VADDR - PGTBL_AREA_SIZE)
+#define PGTBL_AREA_END		(PGTBL_AREA_BEGIN + PGTBL_AREA_SIZE)
+#if (PGTBL_AREA_END & 0x3fff) != 0x0000
+#error PGTBL_AREA_END should be 16KB aligned.
+#endif
+	.globl	pgtbl_area_begin
+	.equ	pgtbl_area_begin, PGTBL_AREA_BEGIN
+	.globl	pgtbl_area_end
+	.equ	pgtbl_area_end, PGTBL_AREA_END
+
+#ifdef CONFIG_EJ_STATIC_VECTOR_PAGE
+	.globl	top_pmd_page
+	.equ	top_pmd_page,   PGTBL_AREA_BEGIN
+	.globl	vector_page
+	.equ	vector_page,    PGTBL_AREA_BEGIN + 0x1000
+#endif /* CONFIG_EJ_STATIC_VECTOR_PAGE */
 	.globl	swapper_pg_dir
 	.equ	swapper_pg_dir, KERNEL_RAM_VADDR - 0x4000
 
 	.macro	pgtbl, rd, phys
-	add	\rd, \phys, #TEXT_OFFSET - 0x4000
+	ldr	\rd, =TEXT_OFFSET - 0x4000
+	add	\rd, \phys
 	.endm
 
 #ifdef CONFIG_XIP_KERNEL
@@ -71,10 +97,25 @@
  * crap here - that's what the boot loader (or in extreme, well justified
  * circumstances, zImage) is for.
  */
+	.arm
+
 	__HEAD
 ENTRY(stext)
+
+ THUMB(	adr	r9, BSYM(1f)	)	@ Kernel is always entered in ARM.
+ THUMB(	bx	r9		)	@ If this is a Thumb-2 kernel,
+ THUMB(	.thumb			)	@ switch to Thumb now.
+ THUMB(1:			)
+
 	setmode	PSR_F_BIT | PSR_I_BIT | SVC_MODE, r9 @ ensure svc mode
 						@ and irqs disabled
+#if defined(CONFIG_ARCH_EJ)
+	bl	ej_head_init
+#endif
+#if defined(CONFIG_DEBUG_EARLY)
+	mov	r7, #'2'
+	bl	_printch			@ r3, r6 corrupted
+#endif
 	mrc	p15, 0, r9, c0, c0		@ get processor id
 	bl	__lookup_processor_type		@ r5=procinfo r9=cpuid
 	movs	r10, r5				@ invalid processor (r5=0)?
@@ -102,6 +143,10 @@ ENTRY(stext)
 	bl	__fixup_pv_table
 #endif
 	bl	__create_page_tables
+#if defined(CONFIG_DEBUG_EARLY)
+	mov	r7, #'3'
+	bl	_printch			@ r3, r6 corrupted
+#endif
 
 	/*
 	 * The following calls CPU specific code in a position independent
@@ -219,13 +264,19 @@ __create_page_tables:
 	orr	r6, r7, r0
 	str	r6, [r3]
 
-#ifdef CONFIG_DEBUG_LL
+#if defined(CONFIG_DEBUG_LL) || defined(CONFIG_LOCK_STAT)
 #ifndef CONFIG_DEBUG_ICEDCC
 	/*
 	 * Map in IO space for serial debugging.
 	 * This allows debug messages to be output
 	 * via a serial console before paging_init.
 	 */
+	/* When CONFIG_LOCK_STAT=y is set, the sched_clock() is called in
+	 * kernel/lockdep.c before paging_init() in the early stage when
+	 * kernel boots. sched_clock() reads counter/timer value via IO
+         * space but at that time IO space mapping has NOT been initialized.
+         */
+
 	addruart r7, r3
 
 	mov	r3, r3, lsr #20
@@ -320,6 +371,10 @@ ENDPROC(secondary_startup)
 	 */
 ENTRY(__secondary_switched)
 	ldr	sp, [r7, #4]			@ get secondary_data.stack
+#if defined(CONFIG_EJ_PREPARE_SECONDARY_PGDIR_INSTEAD_OF_INIT_MM)
+	mov     fp, #CONFIG_EJ_SPLIT_SHIFT
+	mcr	p15, 0, fp, c2, c0, 2		@ TTB control register
+#endif /* CONFIG_EJ_PREPARE_SECONDARY_PGDIR_INSTEAD_OF_INIT_MM*/
 	mov	fp, #0
 	b	secondary_start_kernel
 ENDPROC(__secondary_switched)
@@ -348,6 +403,10 @@ __secondary_data:
  *  r13 = *virtual* address to jump to upon completion
  */
 __enable_mmu:
+#if defined(CONFIG_DEBUG_EARLY) && !defined(CONFIG_SMP)
+	mov	r7, #'4'
+	bl	_printch			@ r3, r6 corrupted
+#endif
 #if defined(CONFIG_ALIGNMENT_TRAP) && __LINUX_ARM_ARCH__ < 6
 	orr	r0, r0, #CR_A
 #else

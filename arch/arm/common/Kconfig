@@ -1,6 +1,10 @@
 config ARM_GIC
 	bool
 
+config MPCORE_GIC_INIT
+	bool "Initialize GIC"
+	default y if !ARCH_EJ
+
 config ARM_VIC
 	bool
 

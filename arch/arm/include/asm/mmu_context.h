@@ -1,3 +1,4 @@
+/* 2012-03-27: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/mmu_context.h
  *
@@ -16,6 +17,7 @@
 #include <linux/compiler.h>
 #include <linux/sched.h>
 #include <asm/cacheflush.h>
+#include <asm/tlbflush.h>
 #include <asm/cachetype.h>
 #include <asm/proc-fns.h>
 
@@ -41,7 +43,10 @@ void __check_kvm_seq(struct mm_struct *mm);
 #define ASID_MASK		((~0) << ASID_BITS)
 #define ASID_FIRST_VERSION	(1 << ASID_BITS)
 
+#ifndef CONFIG_EJ_SIMPLE_ASID
+extern raw_spinlock_t cpu_asid_lock;
 extern unsigned int cpu_last_asid;
+
 #ifdef CONFIG_SMP
 DECLARE_PER_CPU(struct mm_struct *, current_mm);
 #endif
@@ -59,14 +64,18 @@ static inline void check_context(struct mm_struct *mm)
 	 * alternative is to take a read_lock on mm->context.id_lock
 	 * (after changing its type to rwlock_t).
 	 */
+	raw_spin_lock(&cpu_asid_lock);
 	if (unlikely((mm->context.id ^ cpu_last_asid) >> ASID_BITS))
 		__new_context(mm);
+	raw_spin_unlock(&cpu_asid_lock);
 
 	if (unlikely(mm->context.kvm_seq != init_mm.context.kvm_seq))
 		__check_kvm_seq(mm);
 }
 
+void __init_new_context(struct task_struct *tsk, struct mm_struct *mm);
 #define init_new_context(tsk,mm)	(__init_new_context(tsk,mm),0)
+#endif
 
 #else
 
@@ -82,7 +91,28 @@ static inline void check_context(struct mm_struct *mm)
 
 #endif
 
+#ifdef CONFIG_EJ_SIMPLE_ASID
+extern int init_new_context(struct task_struct *tsk, struct mm_struct *mm);
+extern void destroy_context(struct mm_struct *mm);
+
+#ifdef CONFIG_EJ_MAX_CONCURRENT_255
+static inline void __check_context(struct mm_struct *prev, struct mm_struct *next)
+{
+	if (!cpumask_test_and_set_cpu(raw_smp_processor_id(), mm_cpumask(next)))
+		local_flush_tlb_mm(next);
+}
+#else
+extern void __check_context(struct mm_struct *prev, struct mm_struct *next);
+#endif
+static inline void check_context(struct mm_struct *prev, struct mm_struct *next)
+{
+	__check_context(prev, next);
+	if (unlikely(next->context.kvm_seq != init_mm.context.kvm_seq))
+		__check_kvm_seq(next);
+}
+#else
 #define destroy_context(mm)		do { } while(0)
+#endif
 
 /*
  * This is called when "tsk" is about to enter lazy TLB mode.
@@ -111,18 +141,28 @@ switch_mm(struct mm_struct *prev, struct mm_struct *next,
 #ifdef CONFIG_MMU
 	unsigned int cpu = smp_processor_id();
 
-#ifdef CONFIG_SMP
+#if defined(CONFIG_SMP) && !defined(CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION)
 	/* check for possible thread migration */
-	if (!cpumask_empty(mm_cpumask(next)) &&
-	    !cpumask_test_cpu(cpu, mm_cpumask(next)))
+#ifndef CONFIG_EJ_SIMPLE_ASID
+	if (!cpumask_empty(mm_cpumask(next)) && !cpumask_test_cpu(cpu, mm_cpumask(next)))
+#else
+ 	if ((!tsk || tsk->mm) && \
+		!cpumask_empty(mm_cpumask(next)) && \
+		!cpumask_test_cpu(cpu, mm_cpumask(next)))
+#endif	/* CONFIG_EJ_SIMPLE_ASID */
 		__flush_icache_all();
 #endif
+#ifdef CONFIG_EJ_SIMPLE_ASID
+ 	if (prev != next) {
+ 		check_context(prev, next);
+#else
 	if (!cpumask_test_and_set_cpu(cpu, mm_cpumask(next)) || prev != next) {
 #ifdef CONFIG_SMP
 		struct mm_struct **crt_mm = &per_cpu(current_mm, cpu);
 		*crt_mm = next;
 #endif
 		check_context(next);
+#endif /* CONFIG_EJ_SIMPLE_ASID */
 		cpu_switch_mm(next->pgd, next);
 		if (cache_is_vivt())
 			cpumask_clear_cpu(cpu, mm_cpumask(prev));

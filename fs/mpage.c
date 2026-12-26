@@ -1,3 +1,4 @@
+/* 2010-06-18: File changed by Sony Corporation */
 /*
  * fs/mpage.c
  *
@@ -53,6 +54,9 @@ static void mpage_end_io(struct bio *bio, int err)
 			prefetchw(&bvec->bv_page->flags);
 		if (bio_data_dir(bio) == READ) {
 			if (uptodate) {
+#ifdef CONFIG_SNSC_FS_FLUSH_DCACHE_IN_VFS
+				flush_dcache_page(page);
+#endif
 				SetPageUptodate(page);
 			} else {
 				ClearPageUptodate(page);

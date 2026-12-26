@@ -1,3 +1,4 @@
+/* 2011-09-23: File changed by Sony Corporation */
 /*
  * Hidraw Userspace Example
  *
@@ -9,6 +10,7 @@
  * applications using hidraw.
  */
 
+#define __EXPORTED_HEADERS__
 /* Linux */
 #include <linux/types.h>
 #include <linux/input.h>

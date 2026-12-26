@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_SWAP_H
 #define _LINUX_SWAP_H
 
@@ -34,7 +35,7 @@ static inline int current_is_kswapd(void)
  * on 32-bit-pgoff_t architectures.  And that assumes that the architecture packs
  * the type/offset into the pte as 5/27 as well.
  */
-#define MAX_SWAPFILES_SHIFT	5
+#define MAX_SWAPFILES_SHIFT	CONFIG_MAX_SWAPFILES_SHIFT
 
 /*
  * Use some of the swap files numbers for other purposes. This
@@ -150,6 +151,7 @@ enum {
 	SWP_BLKDEV	= (1 << 6),	/* its a block device */
 					/* add others here before... */
 	SWP_SCANNING	= (1 << 8),	/* refcount in scan_swap_map */
+	SWP_READONLY	= (1 <<16),	/* its a read only device */
 };
 
 #define SWAP_CLUSTER_MAX 32
@@ -243,11 +245,6 @@ static inline void lru_cache_add_file(struct page *page)
 	__lru_cache_add(page, LRU_INACTIVE_FILE);
 }
 
-/* LRU Isolation modes. */
-#define ISOLATE_INACTIVE 0	/* Isolate inactive pages. */
-#define ISOLATE_ACTIVE 1	/* Isolate active pages. */
-#define ISOLATE_BOTH 2		/* Isolate both active and inactive pages. */
-
 /* linux/mm/vmscan.c */
 extern unsigned long try_to_free_pages(struct zonelist *zonelist, int order,
 					gfp_t gfp_mask, nodemask_t *mask);
@@ -259,8 +256,10 @@ extern unsigned long mem_cgroup_shrink_node_zone(struct mem_cgroup *mem,
 						unsigned int swappiness,
 						struct zone *zone,
 						unsigned long *nr_scanned);
-extern int __isolate_lru_page(struct page *page, int mode, int file);
+extern int __isolate_lru_page(struct page *page, isolate_mode_t mode, int file);
 extern unsigned long shrink_all_memory(unsigned long nr_pages);
+extern unsigned long __shrink_all_memory(unsigned long nr_pages,
+					 int force_writeback, int force_scan);
 extern int vm_swappiness;
 extern int remove_mapping(struct address_space *mapping, struct page *page);
 extern long vm_total_pages;
@@ -340,9 +339,11 @@ extern int swap_type_of(dev_t, sector_t, struct block_device **);
 extern unsigned int count_swap_pages(int, int);
 extern sector_t map_swap_page(struct page *, struct block_device **);
 extern sector_t swapdev_block(int, pgoff_t);
+extern struct swap_info_struct *get_swap_info_struct(unsigned);
 extern int reuse_swap_page(struct page *);
 extern int try_to_free_swap(struct page *);
 struct backing_dev_info;
+extern int swap_set_ro(const char *specialfile, int ro);
 
 /* linux/mm/thrash.c */
 extern struct mm_struct *swap_token_mm;
@@ -378,6 +379,8 @@ static inline void mem_cgroup_uncharge_swap(swp_entry_t ent)
 {
 }
 #endif
+
+extern void ltt_dump_swap_files(void *call_data);
 
 #else /* CONFIG_SWAP */
 
@@ -465,6 +468,11 @@ static inline int try_to_free_swap(struct page *page)
 	return 0;
 }
 
+static inline int swap_set_ro(const char *specialfile, int flag)
+{
+	return -EINVAL;
+}
+
 static inline swp_entry_t get_swap_page(void)
 {
 	swp_entry_t entry;
@@ -502,6 +510,10 @@ mem_cgroup_count_swap_user(swp_entry_t ent, struct page **pagep)
 	return 0;
 }
 #endif
+
+static inline void ltt_dump_swap_files(void *call_data)
+{
+}
 
 #endif /* CONFIG_SWAP */
 #endif /* __KERNEL__*/

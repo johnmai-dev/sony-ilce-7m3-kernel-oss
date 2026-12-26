@@ -37,6 +37,7 @@
 #include <linux/interrupt.h>
 #include <linux/time.h>
 #include <linux/slab.h>
+#include <linux/snsc_boot_time.h>
 
 #include "../pci.h"
 #include "pciehp.h"
@@ -241,6 +242,13 @@ static int pcie_write_cmd(struct controller *ctrl, u16 cmd, u16 mask)
 	return retval;
 }
 
+#ifdef CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION
+bool __attribute__ ((weak)) pcie_use_notification(u32 psn)
+{
+	return true;
+}
+#endif /* CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION */
+
 static inline int check_link_active(struct controller *ctrl)
 {
 	u16 link_status;
@@ -270,6 +278,7 @@ int pciehp_check_link_status(struct controller *ctrl)
 	u16 lnk_status;
 	int retval = 0;
 
+	BOOT_TIME_ADD1("B pciehp_check_link_status");
         /*
          * Data Link Layer Link Active Reporting must be capable for
          * hot-plug capable downstream port. But old controller might
@@ -287,6 +296,7 @@ int pciehp_check_link_status(struct controller *ctrl)
         } else
                 msleep(1000);
 
+	BOOT_TIME_ADD1("E pciehp_check_link_status");
 	retval = pciehp_readw(ctrl, PCI_EXP_LNKSTA, &lnk_status);
 	if (retval) {
 		ctrl_err(ctrl, "Cannot read LNKSTATUS register\n");
@@ -404,6 +414,17 @@ int pciehp_get_adapter_status(struct slot *slot, u8 *status)
 		return retval;
 	}
 	*status = !!(slot_status & PCI_EXP_SLTSTA_PDS);
+#ifdef CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION
+	if (!pcie_use_notification(PSN(ctrl))) {
+		*status = 0;
+	}
+#endif /* CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION */
+#ifdef CONFIG_HOTPLUG_PCI_NOPRSNT
+	if (PCI_EXP_TYPE_ROOT_PORT == ctrl->pcie->port->pcie_type) {
+		extern int pcie_root_port_prsnt(struct pcie_device *dev);
+		*status = pcie_root_port_prsnt(ctrl->pcie);
+	}
+#endif /* CONFIG_HOTPLUG_PCI_NOPRSNT */
 	return 0;
 }
 
@@ -565,6 +586,14 @@ static irqreturn_t pcie_isr(int irq, void *dev_id)
 	 * clearing what is presumed to be the last pending interrupt.
 	 */
 	intr_loc = 0;
+#ifdef CONFIG_HOTPLUG_PCI_NOPRSNT
+	if (PCI_EXP_TYPE_ROOT_PORT == ctrl->pcie->port->pcie_type) {
+		extern int pcie_root_port_pdc(struct pcie_device *dev);
+		if (pcie_root_port_pdc(ctrl->pcie)) {
+			intr_loc |= PCI_EXP_SLTSTA_PDC;
+		}
+	}
+#endif /* CONFIG_HOTPLUG_PCI_NOPRSNT */
 	do {
 		if (pciehp_readw(ctrl, PCI_EXP_SLTSTA, &detected)) {
 			ctrl_err(ctrl, "%s: Cannot read SLOTSTATUS\n",
@@ -740,6 +769,12 @@ int pcie_enable_notification(struct controller *ctrl)
 		cmd |= PCI_EXP_SLTCTL_MRLSCE;
 	if (!pciehp_poll_mode)
 		cmd |= PCI_EXP_SLTCTL_HPIE | PCI_EXP_SLTCTL_CCIE;
+
+#ifdef CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION
+	if (!pcie_use_notification(PSN(ctrl))) {
+		cmd &= ~PCI_EXP_SLTCTL_PDCE;
+	}
+#endif /* CONFIG_HOTPLUG_PCI_SELECT_NOTIFICATION */
 
 	mask = (PCI_EXP_SLTCTL_PDCE | PCI_EXP_SLTCTL_ABPE |
 		PCI_EXP_SLTCTL_MRLSCE | PCI_EXP_SLTCTL_PFDE |

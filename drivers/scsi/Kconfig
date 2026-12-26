@@ -63,6 +63,33 @@ config SCSI_PROC_FS
 
 	  If unsure say Y.
 
+config SCSI_SONY_EXT
+	bool "SCSI with sony extension."
+	depends on USB_EVENT
+	depends on SCSI
+	default y
+	---help---
+	  (Y) Add sony extension to SCSI mid layer and sr.
+	  This extension adds sony oroginal event notifier.
+
+config SCSI_SONY_EXT_DEBUG
+	bool "Debug SCSI sony extension."
+	depends on SCSI
+	default n
+	---help---
+	  (Y) Enable debuuging sony extension part.
+	  (N) Disable debuuging sony extension part.
+
+config SCSI_SONY_EXT_SD
+	bool "SCSI disk support sony customised."
+	depends on SCSI_SONY_EXT
+	default y
+	---help---
+	  (Y) SCSI sd modified, for case of no reaction 
+	  from connected devices to host that sent SCSI commands.
+	  SCSI disk partitions are forced to be unavailable.
+	  And, max LUNs is informed to user space.
+
 comment "SCSI support type (disk, tape, CD-ROM)"
 	depends on SCSI
 
@@ -1916,5 +1943,12 @@ source "drivers/scsi/pcmcia/Kconfig"
 source "drivers/scsi/device_handler/Kconfig"
 
 source "drivers/scsi/osd/Kconfig"
+
+menu "SNSC Configurations"
+	depends on SCSI
+
+source "drivers/scsi/Kconfig.snsc"
+
+endmenu
 
 endmenu

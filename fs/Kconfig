@@ -13,7 +13,7 @@ source "fs/ext4/Kconfig"
 config FS_XIP
 # execute in place
 	bool
-	depends on EXT2_FS_XIP
+	depends on EXT2_FS_XIP || AXFS
 	default y
 
 source "fs/jbd/Kconfig"
@@ -207,6 +207,7 @@ source "fs/romfs/Kconfig"
 source "fs/pstore/Kconfig"
 source "fs/sysv/Kconfig"
 source "fs/ufs/Kconfig"
+source "fs/axfs/Kconfig"
 source "fs/exofs/Kconfig"
 
 endif # MISC_FILESYSTEMS
@@ -269,5 +270,17 @@ endif
 
 source "fs/nls/Kconfig"
 source "fs/dlm/Kconfig"
+
+if BLOCK
+menu "SNSC Configurations"
+
+source "fs/Kconfig.snsc"
+
+endmenu
+endif
+
+config EJ_FS_IGNORE_UID_UNMATCH
+	bool "Enable chmod for all files"
+	default n
 
 endmenu

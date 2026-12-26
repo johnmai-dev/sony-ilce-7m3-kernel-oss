@@ -1,3 +1,4 @@
+/* 2012-07-26: File changed by Sony Corporation */
 /*
  * kernel/power/main.c - PM subsystem core functionality.
  *
@@ -180,11 +181,13 @@ static ssize_t state_store(struct kobject *kobj, struct kobj_attribute *attr,
 	p = memchr(buf, '\n', n);
 	len = p ? p - buf : n;
 
+#ifdef CONFIG_HIBERNATION
 	/* First, check if we are requested to hibernate */
 	if (len == 4 && !strncmp(buf, "disk", len)) {
 		error = hibernate();
   goto Exit;
 	}
+#endif
 
 #ifdef CONFIG_SUSPEND
 	for (s = &pm_states[state]; state < PM_SUSPEND_MAX; s++, state++) {
@@ -195,7 +198,9 @@ static ssize_t state_store(struct kobject *kobj, struct kobj_attribute *attr,
 		error = enter_state(state);
 #endif
 
+#ifdef CONFIG_HIBERNATION
  Exit:
+#endif
 	return error ? error : n;
 }
 

@@ -664,8 +664,10 @@ int __devinit pci_scan_bridge(struct pci_bus *bus, struct pci_dev *dev, int max,
 
 	/* Check if setup is sensible at all */
 	if (!pass &&
-	    (primary != bus->number || secondary <= bus->number)) {
-		dev_dbg(&dev->dev, "bus configuration invalid, reconfiguring\n");
+	    (primary != bus->number || secondary <= bus->number ||
+	     secondary > subordinate)) {
+		dev_info(&dev->dev, "bridge configuration invalid ([bus %02x-%02x]), reconfiguring\n",
+			 secondary, subordinate);
 		broken = 1;
 	}
 
@@ -764,7 +766,17 @@ int __devinit pci_scan_bridge(struct pci_bus *bus, struct pci_dev *dev, int max,
 			 */
 			pci_fixup_parent_subordinate_busnr(child, max);
 			/* Now we can scan all subordinate buses... */
+#if defined(CONFIG_ARCH_EJ) && defined(CONFIG_HOTPLUG_PCI_PCIE)
+			if (pci_is_pcie(dev)
+			    && PCI_EXP_TYPE_ROOT_PORT == dev->pcie_type) {
+				extern int pcie_root_port_max_busnr(struct pci_dev *bridge);
+				max = pcie_root_port_max_busnr(dev);
+			} else {
+#endif /* CONFIG_ARCH_EJ && CONFIG_HOTPLUG_PCI_PCIE */
 			max = pci_scan_child_bus(child);
+#if defined(CONFIG_ARCH_EJ) && defined(CONFIG_HOTPLUG_PCI_PCIE)
+			}
+#endif /* CONFIG_ARCH_EJ && CONFIG_HOTPLUG_PCI_PCIE */
 			/*
 			 * now fix it up again since we have found
 			 * the real value of max.

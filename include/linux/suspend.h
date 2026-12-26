@@ -1,3 +1,4 @@
+/* 2012-07-26: File changed by Sony Corporation */
 #ifndef _LINUX_SUSPEND_H
 #define _LINUX_SUSPEND_H
 
@@ -32,7 +33,22 @@ typedef int __bitwise suspend_state_t;
 #define PM_SUSPEND_ON		((__force suspend_state_t) 0)
 #define PM_SUSPEND_STANDBY	((__force suspend_state_t) 1)
 #define PM_SUSPEND_MEM		((__force suspend_state_t) 3)
+#if defined (CONFIG_SNSC_SSBOOT) && !defined(CONFIG_WARM_BOOT_IMAGE)
+#define PM_SUSPEND_SNAPSHOT	((__force suspend_state_t) 4)
+#if defined(CONFIG_ARCH_HAS_PM_SUSPEND_DISK)
+#define PM_SUSPEND_DISK	((__force suspend_state_t) 5)
+#define PM_SUSPEND_MAX		((__force suspend_state_t) 6)
+#else
+#define PM_SUSPEND_MAX		((__force suspend_state_t) 5)
+#endif
+#else
+#if defined(CONFIG_ARCH_HAS_PM_SUSPEND_DISK)
+#define PM_SUSPEND_DISK	((__force suspend_state_t) 4)
+#define PM_SUSPEND_MAX		((__force suspend_state_t) 5)
+#else
 #define PM_SUSPEND_MAX		((__force suspend_state_t) 4)
+#endif
+#endif
 
 /**
  * struct platform_suspend_ops - Callbacks for managing platform dependent
@@ -317,5 +333,15 @@ static inline void unlock_system_sleep(void)
 	mutex_unlock(&pm_mutex);
 }
 #endif
+
+#ifdef CONFIG_ARCH_EJ
+extern suspend_state_t pm_get_state(void);
+#else
+#define pm_get_state() (PM_SUSPEND_MEM)
+#endif
+
+extern int resume_phase;
+extern unsigned int pm_is_mem_alive(void);
+extern void pm_suspend_stop(int);
 
 #endif /* _LINUX_SUSPEND_H */

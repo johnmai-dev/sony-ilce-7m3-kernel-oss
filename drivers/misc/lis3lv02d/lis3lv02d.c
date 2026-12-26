@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  lis3lv02d.c - ST LIS3LV02DL accelerometer driver
  *

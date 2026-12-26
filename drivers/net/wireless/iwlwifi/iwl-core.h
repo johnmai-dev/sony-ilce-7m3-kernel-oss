@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /******************************************************************************
  *
  * This file is provided under a dual BSD/GPLv2 license.  When using or

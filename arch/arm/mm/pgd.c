@@ -1,3 +1,4 @@
+/* 2012-06-22: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mm/pgd.c
  *
@@ -10,12 +11,41 @@
 #include <linux/mm.h>
 #include <linux/gfp.h>
 #include <linux/highmem.h>
+#include <linux/slab.h>
 
 #include <asm/pgalloc.h>
 #include <asm/page.h>
 #include <asm/tlbflush.h>
 
 #include "mm.h"
+
+#ifndef CONFIG_EJ_SPLIT_PAGETABLE
+#define PGD_ORDER 2
+#else /* CONFIG_EJ_SPLIT_PAGETABLE */
+#if CONFIG_EJ_SPLIT_SHIFT < 3
+#define PGD_ORDER (2 - CONFIG_EJ_SPLIT_SHIFT)
+#else
+#define PGD_SIZE (PAGE_SIZE)/(1 << (CONFIG_EJ_SPLIT_SHIFT - 2))
+#endif
+#endif
+
+#ifdef PGD_ORDER
+#define PGD_SIZE (PAGE_SIZE * (1 << PGD_ORDER))
+#define ALLOC_PGD() (pgd_t *)__get_free_pages(GFP_KERNEL, PGD_ORDER)
+#define FREE_PGD(p) free_pages((unsigned long)(p), PGD_ORDER)
+#else
+#define ALLOC_PGD() ({BUG_ON(!pgd_cachep);(pgd_t *)kmem_cache_alloc(pgd_cachep, GFP_KERNEL);})
+#define FREE_PGD(p) kmem_cache_free(pgd_cachep, p)
+
+static struct kmem_cache *pgd_cachep;
+static int pgd_init(void)
+{
+    pgd_cachep = kmem_cache_create("pgd", PGD_SIZE, PGD_SIZE, SLAB_PANIC, NULL);
+    return 0;
+}
+
+late_initcall(pgd_init);
+#endif
 
 /*
  * need to get a 16k page for level 1
@@ -27,7 +57,7 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 	pmd_t *new_pmd, *init_pmd;
 	pte_t *new_pte, *init_pte;
 
-	new_pgd = (pgd_t *)__get_free_pages(GFP_KERNEL, 2);
+	new_pgd = ALLOC_PGD();
 	if (!new_pgd)
 		goto no_pgd;
 
@@ -37,11 +67,16 @@ pgd_t *pgd_alloc(struct mm_struct *mm)
 	 * Copy over the kernel and IO PGD entries
 	 */
 	init_pgd = pgd_offset_k(0);
+#ifndef CONFIG_EJ_SPLIT_PAGETABLE
 	memcpy(new_pgd + USER_PTRS_PER_PGD, init_pgd + USER_PTRS_PER_PGD,
 		       (PTRS_PER_PGD - USER_PTRS_PER_PGD) * sizeof(pgd_t));
-
-	clean_dcache_area(new_pgd, PTRS_PER_PGD * sizeof(pgd_t));
-
+#else /* CONFIG_EJ_SPLIT_PAGETABLE */
+# if TASK_SIZE < CONFIG_PAGE_OFFSET
+	memcpy(new_pgd + USER_PTRS_PER_PGD, init_pgd + USER_PTRS_PER_PGD,
+	       (CONFIG_PAGE_OFFSET-TASK_SIZE)/PGDIR_SIZE * sizeof(pgd_t));
+# endif
+#endif
+	clean_dcache_area(new_pgd, PGD_SIZE);
 	if (!vectors_high()) {
 		/*
 		 * On ARM, first page must always be allocated since it
@@ -74,7 +109,7 @@ no_pte:
 no_pmd:
 	pud_free(mm, new_pud);
 no_pud:
-	free_pages((unsigned long)new_pgd, 2);
+	FREE_PGD(new_pgd);
 no_pgd:
 	return NULL;
 }
@@ -111,5 +146,5 @@ no_pud:
 	pgd_clear(pgd);
 	pud_free(mm, pud);
 no_pgd:
-	free_pages((unsigned long) pgd_base, 2);
+	FREE_PGD(pgd);
 }

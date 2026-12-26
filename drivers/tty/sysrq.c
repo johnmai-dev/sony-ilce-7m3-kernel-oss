@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *	Linux Magic System Request Key Hacks
  *
@@ -492,6 +493,10 @@ static void __sysrq_put_key_op(int key, struct sysrq_key_op *op_p)
                 sysrq_key_table[i] = op_p;
 }
 
+#ifdef CONFIG_SNSC_PRINTK_CUSTOM_LOG_DRIVER
+extern int (*write_log_driver)(char *printbuf, unsigned int size);
+#endif
+
 void __handle_sysrq(int key, bool check_mask)
 {
 	struct sysrq_key_op *op_p;
@@ -499,7 +504,17 @@ void __handle_sysrq(int key, bool check_mask)
 	int i;
 	unsigned long flags;
 
+#ifdef CONFIG_SNSC_PRINTK_CUSTOM_LOG_DRIVER
+	int (*orig_write_log_driver)(char *printbuf, unsigned int size);
+#endif
+
 	spin_lock_irqsave(&sysrq_key_table_lock, flags);
+
+#ifdef CONFIG_SNSC_PRINTK_CUSTOM_LOG_DRIVER
+	orig_write_log_driver = write_log_driver;
+	write_log_driver = NULL;
+#endif
+
 	/*
 	 * Raise the apparent loglevel to maximum so that the sysrq header
 	 * is shown to provide the user with positive feedback.  We do not
@@ -541,6 +556,9 @@ void __handle_sysrq(int key, bool check_mask)
 		printk("\n");
 		console_loglevel = orig_log_level;
 	}
+#ifdef CONFIG_SNSC_PRINTK_CUSTOM_LOG_DRIVER
+	write_log_driver = orig_write_log_driver;
+#endif
 	spin_unlock_irqrestore(&sysrq_key_table_lock, flags);
 }
 

@@ -1,3 +1,4 @@
+/* 2011-12-08: File changed by Sony Corporation */
 #include "util.h"
 #include "debugfs.h"
 #include "cache.h"
@@ -122,7 +123,7 @@ char *debugfs_mount(const char *mountpoint)
 		mountpoint = getenv(PERF_DEBUGFS_ENVIRONMENT);
 		/* if no environment variable, use default */
 		if (mountpoint == NULL)
-			mountpoint = "/sys/kernel/debug";
+			mountpoint = "/sys/kernel/debug/";
 	}
 
 	if (mount(NULL, mountpoint, "debugfs", 0, NULL) < 0)

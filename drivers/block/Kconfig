@@ -256,6 +256,24 @@ config BLK_DEV_LOOP
 
 	  Most users will answer N here.
 
+config SNSC_DEV_LOOP_BLK_QUEUE_MAX_SECTORS
+	bool "Set blk_queue_max_sectors for loopback device"
+	depends on BLK_DEV_LOOP && SNSC
+	default n
+
+config SNSC_DEV_LOOP_BLK_QUEUE_MAX_SECTORS_VALUE
+	int "Sectors for blk_queue_max_sectors (512 bytes/sector)"
+	depends on SNSC_DEV_LOOP_BLK_QUEUE_MAX_SECTORS
+	default 256
+
+config SNSC_DEV_LOOP_MODIFY_GFP_FLAGS
+	bool "Modify loopback device gfp allocation flags"
+	depends on BLK_DEV_LOOP && SNSC
+	default n
+	---help---
+	  Modify loopback device gfp allocation flags to avoid hang-up
+	  when OOM-killer is executed.
+
 config BLK_DEV_CRYPTOLOOP
 	tristate "Cryptoloop Support"
 	select CRYPTO
@@ -526,5 +544,7 @@ config BLK_DEV_RBD
 	  More information at http://ceph.newdream.net/.
 
 	  If unsure, say N.
+
+source "drivers/block/compswap/Kconfig"
 
 endif # BLK_DEV

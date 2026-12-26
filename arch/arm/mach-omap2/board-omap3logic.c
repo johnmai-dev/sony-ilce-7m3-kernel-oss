@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/arch/arm/mach-omap2/board-omap3logic.c
  *
@@ -8,6 +9,9 @@
  * Peter Barada <peter.barada@logicpd.com>
  *
  * Modified from Beagle, EVM, and RX51
+ *
+ * Copyright (C) 2011 Meprolight, Ltd.
+ * Alex Gershgorin <alexg@xxxxxxxxxxxxxx>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License version 2 as
@@ -25,8 +29,11 @@
 
 #include <linux/regulator/machine.h>
 
+#include <linux/i2c/tsc2004.h>
 #include <linux/i2c/twl.h>
 #include <linux/mmc/host.h>
+#include <linux/mtd/partitions.h>
+#include <linux/mtd/nand.h>
 
 #include <mach/hardware.h>
 #include <asm/mach-types.h>
@@ -45,6 +52,11 @@
 #include <plat/gpmc-smsc911x.h>
 #include <plat/gpmc.h>
 #include <plat/sdrc.h>
+#include <plat/nand.h>
+#include <plat/vram.h>
+
+#include <video/omapdss.h>
+#include <video/omap-panel-generic-dpi.h>
 
 #define OMAP3LOGIC_SMSC911X_CS			1
 
@@ -55,9 +67,56 @@
 #define OMAP3_TORPEDO_MMC_GPIO_CD		127
 #define OMAP3_TORPEDO_SMSC911X_GPIO_IRQ		129
 
+
+static struct mtd_partition omap3torpedo_nand_partitions[] = {
+	{
+		.name           = "NoLo-NAND",
+		.offset         = 0,
+		.size           = 1 * NAND_BLOCK_SIZE,
+		.mask_flags     = MTD_WRITEABLE,
+	}, {
+		.name           = "Lboot-NAND",
+		.offset         = MTDPART_OFS_APPEND,
+		.size           = 17 * NAND_BLOCK_SIZE,
+		.mask_flags     = MTD_WRITEABLE,
+	}, {
+		.name           = "Linux Kernel",
+		.offset         = MTDPART_OFS_APPEND,
+		.size           = 100 * NAND_BLOCK_SIZE,
+	}, {
+		.name           = "Linux Filesystem",
+		.offset         = MTDPART_OFS_APPEND,
+		.size           = 1928 * NAND_BLOCK_SIZE,
+	}, {
+		.name           = "u-boot Env-NAND",
+		.offset         = MTDPART_OFS_APPEND,
+		.size           = MTDPART_SIZ_FULL,
+		.mask_flags     = MTD_WRITEABLE,
+	},
+};
+
+static struct omap_nand_platform_data torpedo_nand_data = {
+	.cs             = 0,
+	.devsize        = NAND_BUSWIDTH_16,
+	.parts          = omap3torpedo_nand_partitions,
+	.nr_parts       = ARRAY_SIZE(omap3torpedo_nand_partitions),
+};
+
 static struct regulator_consumer_supply omap3logic_vmmc1_supply = {
 	.supply			= "vmmc",
 };
+
+static struct regulator_consumer_supply omap3logic_vdds_supplies[] = {
+	REGULATOR_SUPPLY("vdds_sdi", "omapdss"),
+	REGULATOR_SUPPLY("vdds_dsi", "omapdss"),
+};
+
+static struct regulator_consumer_supply omap3logic_vsim_supply = {
+	.supply                 = "vmmc_aux",
+};
+
+static struct regulator_consumer_supply omap3logic_vdac_supply =
+	REGULATOR_SUPPLY("vdda_dac", "omapdss_venc");
 
 /* VMMC1 for MMC1 pins CMD, CLK, DAT0..DAT3 (20 mA, plus card == max 220 mA) */
 static struct regulator_init_data omap3logic_vmmc1 = {
@@ -73,6 +132,45 @@ static struct regulator_init_data omap3logic_vmmc1 = {
 	},
 	.num_consumer_supplies  = 1,
 	.consumer_supplies      = &omap3logic_vmmc1_supply,
+};
+
+static struct regulator_init_data omap3logic_vpll2 = {
+	.constraints = {
+		.name                   = "VDDS_DSI",
+		.min_uV                 = 1800000,
+		.max_uV                 = 1800000,
+		.apply_uV               = true,
+		.always_on              = true,
+		.valid_modes_mask       = REGULATOR_MODE_NORMAL	| REGULATOR_MODE_STANDBY,
+		.valid_ops_mask         = REGULATOR_CHANGE_MODE,
+	},
+	.num_consumer_supplies  = ARRAY_SIZE(omap3logic_vdds_supplies),
+	.consumer_supplies      = omap3logic_vdds_supplies,
+};
+
+static struct regulator_init_data omap3logic_vdac = {
+	.constraints = {
+		.min_uV                 = 1800000,
+		.max_uV                 = 1800000,
+		.valid_modes_mask       = REGULATOR_MODE_NORMAL	| REGULATOR_MODE_STANDBY,
+		.valid_ops_mask         = REGULATOR_CHANGE_MODE | REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies  = 1,
+	.consumer_supplies      = &omap3logic_vdac_supply,
+};
+
+static struct regulator_init_data omap3logic_vsim = {
+	.constraints = {
+		.min_uV                 = 1800000,
+		.max_uV                 = 3000000,
+		.valid_modes_mask       = REGULATOR_MODE_NORMAL
+					| REGULATOR_MODE_STANDBY,
+		.valid_ops_mask         = REGULATOR_CHANGE_VOLTAGE
+					| REGULATOR_CHANGE_MODE
+					| REGULATOR_CHANGE_STATUS,
+	},
+	.num_consumer_supplies  = 1,
+	.consumer_supplies      = &omap3logic_vsim_supply,
 };
 
 static struct twl4030_gpio_platform_data omap3logic_gpio_data = {
@@ -92,11 +190,73 @@ static struct twl4030_platform_data omap3logic_twldata = {
 	/* platform_data for children goes here */
 	.gpio		= &omap3logic_gpio_data,
 	.vmmc1		= &omap3logic_vmmc1,
+	.vsim           = &omap3logic_vsim,
+	.vpll2          = &omap3logic_vpll2,
+	.vdac           = &omap3logic_vdac,
+};
+
+/*
+ * TSC 2004 Support
+ */
+#define	GPIO_TSC2004_IRQ	153
+
+static int tsc2004_init_irq(void)
+{
+	int ret = 0;
+
+	omap_mux_init_gpio(GPIO_TSC2004_IRQ, OMAP_PIN_INPUT);
+	ret = gpio_request(GPIO_TSC2004_IRQ, "tsc2004-irq");
+	if (ret < 0) {
+		printk(KERN_WARNING "failed to request GPIO#%d: %d\n",
+				GPIO_TSC2004_IRQ, ret);
+		return ret;
+	}
+
+	if (gpio_direction_input(GPIO_TSC2004_IRQ)) {
+		printk(KERN_WARNING "GPIO#%d cannot be configured as "
+				"input\n", GPIO_TSC2004_IRQ);
+		return -ENXIO;
+	}
+
+	gpio_set_debounce(GPIO_TSC2004_IRQ, 310);
+	return ret;
+};
+
+static void tsc2004_exit_irq(void)
+{
+	gpio_free(GPIO_TSC2004_IRQ);
+}
+
+static int tsc2004_get_irq_level(void)
+{
+	return gpio_get_value(GPIO_TSC2004_IRQ) ? 0 : 1;
+}
+
+struct tsc2004_platform_data omap3logic_tsc2004data = {
+	.model = 2004,
+	.x_plate_ohms = 180,
+	.get_pendown_state = tsc2004_get_irq_level,
+	.init_platform_hw = tsc2004_init_irq,
+	.exit_platform_hw = tsc2004_exit_irq,
+};
+
+static struct i2c_board_info __initdata omap3logic_i2c3_boardinfo[] = {
+	{
+		I2C_BOARD_INFO("tsc2004", 0x48),
+		.type		= "tsc2004",
+		.platform_data = &omap3logic_tsc2004data,
+		.irq = OMAP_GPIO_IRQ(GPIO_TSC2004_IRQ),
+	},
 };
 
 static int __init omap3logic_i2c_init(void)
 {
 	omap3_pmic_init("twl4030", &omap3logic_twldata);
+
+	/* Initializing the i2c bus 2 and 3 */
+	omap_register_i2c_bus(2, 400, NULL, 0);
+	omap_register_i2c_bus(3, 400, omap3logic_i2c3_boardinfo,
+				ARRAY_SIZE(omap3logic_i2c3_boardinfo));
 	return 0;
 }
 
@@ -191,11 +351,116 @@ static void __init omap3logic_init_early(void)
 	omap2_init_common_devices(NULL, NULL);
 }
 
+#if defined(CONFIG_FB_OMAP2) || defined(CONFIG_FB_OMAP2_MODULE)
+
+#define OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO        154
+#define OMAP3_TORPEDO_LCD_ENABLE_GPIO           155
+#define OMAP3_TORPEDO_LCD_PWM_GPIO              56
+
+static int omap3logic_enable_lcd(struct omap_dss_device *dssdev)
+{
+	gpio_set_value(OMAP3_TORPEDO_LCD_ENABLE_GPIO, 1);
+	msleep(20);
+	gpio_set_value_cansleep(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, 1);
+	return 0;
+}
+
+static void omap3logic_disable_lcd(struct omap_dss_device *dssdev)
+{
+	gpio_set_value(OMAP3_TORPEDO_LCD_ENABLE_GPIO, 0);
+	msleep(20);
+	gpio_set_value_cansleep(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, 0);
+}
+
+static struct panel_generic_dpi_data lcd_panel = {
+	.name                   = "sharp_lq",
+	.platform_enable        = omap3logic_enable_lcd,
+	.platform_disable       = omap3logic_disable_lcd,
+};
+
+static struct omap_dss_device omap3logic_lcd_device = {
+	.name                   = "lcd",
+	.driver_name            = "generic_dpi_panel",
+	.type                   = OMAP_DISPLAY_TYPE_DPI,
+	.data                   = &lcd_panel,
+	.phy.dpi.data_lines     = 16,
+};
+
+static struct omap_dss_device omap3logic_tv_device = {
+	.name                   = "tv",
+	.driver_name            = "venc",
+	.type                   = OMAP_DISPLAY_TYPE_VENC,
+	.phy.venc.type          = OMAP_DSS_VENC_TYPE_SVIDEO,
+};
+
+static struct omap_dss_device *omap3logic_dss_devices[] = {
+	&omap3logic_lcd_device,
+	&omap3logic_tv_device,
+};
+
+static struct omap_dss_board_info omap3logic_dss_data = {
+	.num_devices            = ARRAY_SIZE(omap3logic_dss_devices),
+	.devices                = omap3logic_dss_devices,
+	.default_device         = &omap3logic_lcd_device,
+};
+
+static void __init omap3logic_display_init(void)
+{
+	int r;
+
+	/* Requesting GPIO line for LCD Power */
+	if (gpio_request(OMAP3_TORPEDO_LCD_PWM_GPIO, "LCD mdisp"))
+		printk(KERN_ERR "Can't request GPIO %d for LCD mdisp\n", OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO);
+	gpio_direction_output(OMAP3_TORPEDO_LCD_PWM_GPIO, 1);
+	omap_mux_init_gpio(OMAP3_TORPEDO_LCD_PWM_GPIO, OMAP_PIN_OUTPUT);
+
+	/* Requesting GPIO line for LCD Backlight*/
+	if (gpio_request(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, "LCD backlight"))
+		printk(KERN_ERR "Can't request GPIO %d for LCD backlight\n", OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO);
+	gpio_direction_output(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, 0);
+	omap_mux_init_gpio(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, OMAP_PIN_OUTPUT);
+
+	/* Requesting GPIO line for LCD Enable*/
+	if (gpio_request(OMAP3_TORPEDO_LCD_ENABLE_GPIO, "LCD enable"))
+		printk(KERN_ERR "Can't request GPIO %d for LCD enable\n", OMAP3_TORPEDO_LCD_ENABLE_GPIO);
+	gpio_direction_output(OMAP3_TORPEDO_LCD_ENABLE_GPIO, 1);
+	omap_mux_init_gpio(OMAP3_TORPEDO_LCD_ENABLE_GPIO, OMAP_PIN_OUTPUT);
+
+	/* Sleep for 600ms since hte 4.3" display needs
+	* power before turning on the clocks */
+	msleep(600);
+
+	/* Bring up backlight */
+	gpio_direction_output(OMAP3_TORPEDO_LCD_BACKLIGHT_GPIO, 1);
+
+	r = omap_display_init(&omap3logic_dss_data);
+	if (r) {
+		printk(KERN_ERR "Failed to register DSS device!!\n");
+	}
+
+}
+
+static void __init omap3logic_video_mem_init(void)
+{
+	omap_vram_set_sdram_vram(PAGE_ALIGN(480 * 272 * 4) +
+		2 * PAGE_ALIGN(480 * 272 * 4 * 2), 0);
+}
+
+#else
+static void __init omap3logic_display_init(void) { }
+#endif /* defined(CONFIG_FB_OMAP2) || defined(CONFIG_FB_OMAP2_MODULE) */
+
 #ifdef CONFIG_OMAP_MUX
 static struct omap_board_mux board_mux[] __initdata = {
 	{ .reg_offset = OMAP_MUX_TERMINATOR },
 };
 #endif
+
+static void __init omap3logic_reserve(void)
+{
+	omap3logic_video_mem_init();
+	omap_reserve();
+}
 
 static void __init omap3logic_init(void)
 {
@@ -205,6 +470,9 @@ static void __init omap3logic_init(void)
 	omap_serial_init();
 	board_mmc_init();
 	board_smsc911x_init();
+	gpmc_nand_init(&torpedo_nand_data);
+	omap3logic_reserve();
+	omap3logic_display_init();
 
 	/* Ensure SDRC pins are mux'd for self-refresh */
 	omap_mux_init_signal("sdrc_cke0", OMAP_PIN_OUTPUT);

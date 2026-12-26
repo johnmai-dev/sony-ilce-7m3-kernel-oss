@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/kernel/time/tick-common.c
  *
@@ -18,6 +19,7 @@
 #include <linux/percpu.h>
 #include <linux/profile.h>
 #include <linux/sched.h>
+#include <linux/rt_trace_lite.h>
 
 #include <asm/irq_regs.h>
 
@@ -62,17 +64,50 @@ int tick_is_oneshot_available(void)
  */
 static void tick_periodic(int cpu)
 {
+#ifdef CONFIG_SNSC_ENABLE_INTERRUPT_IN_TICK_PERIODIC
+	static DEFINE_PER_CPU(int, tick_in_use);
+	volatile int *in_use;
+
+	in_use = &per_cpu(tick_in_use, cpu);
+	if (*in_use)
+		return;
+
+	*in_use = 1;
+#endif
+	trace_off_mark_irq_dtl(0x2310, 0);
 	if (tick_do_timer_cpu == cpu) {
-		write_seqlock(&xtime_lock);
+		raw_spin_lock(&xtime_lock);
+		write_seqcount_begin(&xtime_seq);
 
 		/* Keep track of the next tick event */
 		tick_next_period = ktime_add(tick_next_period, tick_period);
 
+		trace_off_mark_irq_dtl(0x2410, 0);
 		do_timer(1);
-		write_sequnlock(&xtime_lock);
+		trace_off_mark_irq_dtl(0x241f, 0);
+		write_seqcount_end(&xtime_seq);
+		raw_spin_unlock(&xtime_lock);
 	}
 
+	trace_off_mark_irq_dtl(0x231f, 0);
+
+#ifdef CONFIG_SNSC_ENABLE_INTERRUPT_IN_TICK_PERIODIC
+	trace_off_mark_irq(0x23f, 0);
+	local_irq_enable();
+	local_irq_disable();
+	trace_off_mark_irq(0x240, 0);
+#endif
+	trace_off_mark_irq_dtl(0x2320, 0);
 	update_process_times(user_mode(get_irq_regs()));
+	trace_off_mark_irq_dtl(0x232f, 0);
+#ifdef CONFIG_SNSC_ENABLE_INTERRUPT_IN_TICK_PERIODIC
+	trace_off_mark_irq(0x27f, 0);
+	local_irq_enable();
+	local_irq_disable();
+
+	*in_use = 0;
+	trace_off_mark_irq(0x280, 0);
+#endif
 	profile_tick(CPU_PROFILING);
 }
 
@@ -130,9 +165,9 @@ void tick_setup_periodic(struct clock_event_device *dev, int broadcast)
 		ktime_t next;
 
 		do {
-			seq = read_seqbegin(&xtime_lock);
+			seq = read_seqcount_begin(&xtime_seq);
 			next = tick_next_period;
-		} while (read_seqretry(&xtime_lock, seq));
+		} while (read_seqcount_retry(&xtime_seq, seq));
 
 		clockevents_set_mode(dev, CLOCK_EVT_MODE_ONESHOT);
 
@@ -323,6 +358,7 @@ static void tick_shutdown(unsigned int *cpup)
 		 */
 		dev->mode = CLOCK_EVT_MODE_UNUSED;
 		clockevents_exchange_device(dev, NULL);
+		dev->event_handler = clockevents_handle_noop;
 		td->evtdev = NULL;
 	}
 	raw_spin_unlock_irqrestore(&tick_device_lock, flags);

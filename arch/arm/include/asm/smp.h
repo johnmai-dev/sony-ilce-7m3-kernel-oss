@@ -1,3 +1,4 @@
+/* 2012-07-12: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/smp.h
  *
@@ -18,7 +19,27 @@
 # error "<asm/smp.h> included in non-SMP build"
 #endif
 
+#ifndef CONFIG_SNSC_USE_MPIDR_FOR_SMP_PROCESSOR_ID
 #define raw_smp_processor_id() (current_thread_info()->cpu)
+#else
+static inline int __pure
+raw_smp_processor_id(void)
+{
+	register int cpu_id, *sp asm ("sp");
+
+	asm ( "mrc p15, 0, %0, c0, c0, 5" : "=r"(cpu_id) : "m"(*sp) );
+#ifdef CONFIG_SNSC_USE_MPIDR_DIRECT
+	/*
+	 * If the Cluster ID field in the CPU ID Register is set to zero
+	 * on the ARM11 MPCore processor, use the CPU ID Register
+	 * directly as the smp_processor_id().
+	 */
+#else
+	cpu_id &= 0x0f;
+#endif
+	return cpu_id;
+}
+#endif
 
 struct seq_file;
 
@@ -30,7 +51,11 @@ extern void show_ipi_list(struct seq_file *, int);
 /*
  * Called from assembly code, this handles an IPI.
  */
+#ifdef CONFIG_SNSC_IRQ_OVERHEAD_ONCE
+           void do_IPI(int ipirn, struct pt_regs *regs);
+#else
 asmlinkage void do_IPI(int ipinr, struct pt_regs *regs);
+#endif
 
 /*
  * Setup the set of possible CPUs (via set_cpu_possible)

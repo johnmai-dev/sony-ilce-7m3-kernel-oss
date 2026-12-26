@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  arch/arm/mach-integrator/include/mach/hardware.h
  *
@@ -33,11 +34,6 @@
 #define IO_START		INTEGRATOR_HDR_BASE        // PA of IO
 
 #define PCIMEM_BASE		PCI_MEMORY_VADDR
-
-#define pcibios_assign_all_busses()	1
-
-#define PCIBIOS_MIN_IO		0x6000
-#define PCIBIOS_MIN_MEM 	0x00100000
 
 /* macro to get at IO space when running virtually */
 #ifdef CONFIG_MMU

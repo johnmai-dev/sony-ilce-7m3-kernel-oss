@@ -1,3 +1,4 @@
+/* 2009-04-27: File changed by Sony Corporation */
 /*
  * Generic helpers for smp ipi calls
  *
@@ -12,8 +13,9 @@
 #include <linux/gfp.h>
 #include <linux/smp.h>
 #include <linux/cpu.h>
+#include <linux/rt_trace_lite.h>
 
-#ifdef CONFIG_USE_GENERIC_SMP_HELPERS
+#ifndef CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION
 static struct {
 	struct list_head	queue;
 	raw_spinlock_t		lock;
@@ -31,6 +33,7 @@ struct call_function_data {
 	struct call_single_data	csd;
 	atomic_t		refs;
 	cpumask_var_t		cpumask;
+	cpumask_var_t		cpumask_ipi;
 };
 
 static DEFINE_PER_CPU_SHARED_ALIGNED(struct call_function_data, cfd_data);
@@ -54,6 +57,9 @@ hotplug_cfd(struct notifier_block *nfb, unsigned long action, void *hcpu)
 		if (!zalloc_cpumask_var_node(&cfd->cpumask, GFP_KERNEL,
 				cpu_to_node(cpu)))
 			return notifier_from_errno(-ENOMEM);
+		if (!zalloc_cpumask_var_node(&cfd->cpumask_ipi, GFP_KERNEL,
+				cpu_to_node(cpu)))
+			return notifier_from_errno(-ENOMEM);
 		break;
 
 #ifdef CONFIG_HOTPLUG_CPU
@@ -63,6 +69,7 @@ hotplug_cfd(struct notifier_block *nfb, unsigned long action, void *hcpu)
 	case CPU_DEAD:
 	case CPU_DEAD_FROZEN:
 		free_cpumask_var(cfd->cpumask);
+		free_cpumask_var(cfd->cpumask_ipi);
 		break;
 #endif
 	};
@@ -212,8 +219,11 @@ void generic_smp_call_function_interrupt(void)
 			continue;
 
 		func = data->csd.func;		/* save for later warn */
+		trace_off_mark_irq(0x300, (unsigned long)data->csd.func);
 		func(data->csd.info);
+		trace_off_mark_irq(0x3ff, 0);
 
+		trace_off_mark_irq_dtl(0x3200, 0);
 		/*
 		 * If the cpu mask is not still set then func enabled
 		 * interrupts (BUG), and this cpu took another smp call
@@ -237,6 +247,7 @@ void generic_smp_call_function_interrupt(void)
 		list_del_rcu(&data->csd.list);
 		raw_spin_unlock(&call_function.lock);
 
+		trace_off_mark_irq_dtl(0x320f, 0);
 		csd_unlock(&data->csd);
 	}
 
@@ -257,9 +268,11 @@ void generic_smp_call_function_single_interrupt(void)
 	 */
 	WARN_ON_ONCE(!cpu_online(smp_processor_id()));
 
+ 	trace_off_mark_irq_dtl(0x3110, 0);
 	raw_spin_lock(&q->lock);
 	list_replace_init(&q->list, &list);
 	raw_spin_unlock(&q->lock);
+	trace_off_mark_irq_dtl(0x311f, 0);
 
 	while (!list_empty(&list)) {
 		struct call_single_data *data;
@@ -274,7 +287,9 @@ void generic_smp_call_function_single_interrupt(void)
 		 */
 		data_flags = data->flags;
 
+		trace_off_mark_irq(0x310, (unsigned long)data->func);
 		data->func(data->info);
+		trace_off_mark_irq(0x3ff, 0);
 
 		/*
 		 * Unlocked CSDs are valid through generic_exec_single():
@@ -524,6 +539,12 @@ void smp_call_function_many(const struct cpumask *mask,
 		return;
 	}
 
+	/*
+	 * After we put an entry into the list, data->cpumask
+	 * may be cleared again when another CPU sends another IPI for
+	 * a SMP function call, so data->cpumask will be zero.
+	 */
+	cpumask_copy(data->cpumask_ipi, data->cpumask);
 	raw_spin_lock_irqsave(&call_function.lock, flags);
 	/*
 	 * Place entry at the _HEAD_ of the list, so that any cpu still
@@ -547,7 +568,7 @@ void smp_call_function_many(const struct cpumask *mask,
 	smp_mb();
 
 	/* Send a message to all CPUs in the map */
-	arch_send_call_function_ipi_mask(data->cpumask);
+	arch_send_call_function_ipi_mask(data->cpumask_ipi);
 
 	/* Optionally wait for the CPUs to complete */
 	if (wait)
@@ -599,7 +620,7 @@ void ipi_call_unlock_irq(void)
 {
 	raw_spin_unlock_irq(&call_function.lock);
 }
-#endif /* USE_GENERIC_SMP_HELPERS */
+#endif /* !CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION */
 
 /* Setup configured maximum number of CPUs to activate */
 unsigned int setup_max_cpus = NR_CPUS;
@@ -681,7 +702,7 @@ void __init smp_init(void)
 	printk(KERN_INFO "Brought up %ld CPUs\n", (long)num_online_cpus());
 	smp_cpus_done(setup_max_cpus);
 }
-
+#ifndef CONFIG_EJ_ON_EACH_CPU_THREADED
 /*
  * Call a function on all processors.  May be used during early boot while
  * early_boot_irqs_disabled is set.  Use local_irq_save/restore() instead
@@ -701,3 +722,4 @@ int on_each_cpu(void (*func) (void *info), void *info, int wait)
 	return ret;
 }
 EXPORT_SYMBOL(on_each_cpu);
+#endif

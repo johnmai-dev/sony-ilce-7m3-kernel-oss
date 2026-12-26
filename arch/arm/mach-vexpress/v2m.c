@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * Versatile Express V2M Motherboard Support
  */
@@ -25,6 +26,7 @@
 #include <asm/hardware/sp810.h>
 
 #include <mach/ct-ca9x4.h>
+#include <mach/ct-ca5x2.h>
 #include <mach/motherboard.h>
 
 #include <plat/sched_clock.h>
@@ -318,6 +320,10 @@ static struct clk v2m_sp804_clk = {
 	.rate	= 1000000,
 };
 
+static struct clk v2m_ref_clk = {
+	.rate   = 32768,
+};
+
 static struct clk dummy_apb_pclk;
 
 static struct clk_lookup v2m_lookups[] = {
@@ -348,6 +354,9 @@ static struct clk_lookup v2m_lookups[] = {
 	}, {	/* CLCD */
 		.dev_id		= "mb:clcd",
 		.clk		= &osc1_clk,
+	}, {	/* SP805 WDT */
+		.dev_id		= "mb:wdt",
+		.clk		= &v2m_ref_clk,
 	}, {	/* SP804 timers */
 		.dev_id		= "sp804",
 		.con_id		= "v2m-timer0",
@@ -383,6 +392,9 @@ struct ct_desc *ct_desc;
 static struct ct_desc *ct_descs[] __initdata = {
 #ifdef CONFIG_ARCH_VEXPRESS_CA9X4
 	&ct_ca9x4_desc,
+#endif
+#ifdef CONFIG_ARCH_VEXPRESS_CA5X2
+	&ct_ca5x2_desc,
 #endif
 };
 

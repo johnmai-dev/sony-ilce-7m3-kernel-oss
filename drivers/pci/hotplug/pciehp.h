@@ -94,10 +94,10 @@ struct controller {
 	wait_queue_head_t queue;	/* sleep & wake process */
 	u32 slot_cap;
 	struct timer_list poll_timer;
-	unsigned int cmd_busy:1;
-	unsigned int no_cmd_complete:1;
-	unsigned int link_active_reporting:1;
-	unsigned int notification_enabled:1;
+	unsigned char cmd_busy;
+	unsigned char no_cmd_complete;
+	unsigned char link_active_reporting;
+	unsigned char notification_enabled;
 	unsigned int power_fault_detected;
 };
 

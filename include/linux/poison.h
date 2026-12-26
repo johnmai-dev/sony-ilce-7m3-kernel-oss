@@ -1,3 +1,4 @@
+/* 2012-11-08: File changed by Sony Corporation */
 #ifndef _LINUX_POISON_H
 #define _LINUX_POISON_H
 
@@ -49,7 +50,11 @@
 #define	POISON_END	0xa5	/* end-byte of poisoning */
 
 /********** arch/$ARCH/mm/init.c **********/
+#ifndef CONFIG_ARM
 #define POISON_FREE_INITMEM	0xcc
+#else
+#define POISON_FREE_INITMEM	0xf7
+#endif
 
 /********** arch/ia64/hp/common/sba_iommu.c **********/
 /*

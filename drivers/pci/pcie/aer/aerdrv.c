@@ -41,8 +41,13 @@ MODULE_AUTHOR(DRIVER_AUTHOR);
 MODULE_DESCRIPTION(DRIVER_DESC);
 MODULE_LICENSE("GPL");
 
+static uint root_port_intr_on_mesg_mask = PCI_ERR_ROOT_CMD_NONFATAL_EN|PCI_ERR_ROOT_CMD_FATAL_EN;
+module_param_named(mask, root_port_intr_on_mesg_mask, uint, S_IRUSR);
+
 static int __devinit aer_probe(struct pcie_device *dev);
 static void aer_remove(struct pcie_device *dev);
+static int aer_suspend(struct pcie_device *dev);
+static int aer_resume(struct pcie_device *dev);
 static pci_ers_result_t aer_error_detected(struct pci_dev *dev,
 	enum pci_channel_state error);
 static void aer_error_resume(struct pci_dev *dev);
@@ -60,6 +65,8 @@ static struct pcie_port_service_driver aerdriver = {
 
 	.probe		= aer_probe,
 	.remove		= aer_remove,
+	.suspend	= aer_suspend,
+	.resume		= aer_resume,
 
 	.err_handler	= &aer_error_handlers,
 
@@ -75,7 +82,11 @@ void pci_no_aer(void)
 
 bool pci_aer_available(void)
 {
+#ifdef CONFIG_PCIEAER_IRQ_PLATFORM
+	return !pcie_aer_disable;
+#else /* CONFIG_PCIEAER_IRQ_PLATFORM */
 	return !pcie_aer_disable && pci_msi_enabled();
+#endif /* CONFIG_PCIEAER_IRQ_PLATFORM */
 }
 
 static int set_device_error_reporting(struct pci_dev *dev, void *data)
@@ -152,7 +163,7 @@ static void aer_enable_rootport(struct aer_rpc *rpc)
 
 	/* Enable Root Port's interrupt in response to error messages */
 	pci_read_config_dword(pdev, aer_pos + PCI_ERR_ROOT_COMMAND, &reg32);
-	reg32 |= ROOT_PORT_INTR_ON_MESG_MASK;
+	reg32 |= root_port_intr_on_mesg_mask;
 	pci_write_config_dword(pdev, aer_pos + PCI_ERR_ROOT_COMMAND, reg32);
 }
 
@@ -185,6 +196,7 @@ static void aer_disable_rootport(struct aer_rpc *rpc)
 	pci_write_config_dword(pdev, pos + PCI_ERR_ROOT_STATUS, reg32);
 }
 
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 /**
  * aer_irq - Root Port's ISR
  * @irq: IRQ assigned to Root Port
@@ -242,6 +254,7 @@ irqreturn_t aer_irq(int irq, void *context)
 	return IRQ_HANDLED;
 }
 EXPORT_SYMBOL_GPL(aer_irq);
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 /**
  * aer_alloc_rpc - allocate Root Port data structure
@@ -257,18 +270,59 @@ static struct aer_rpc *aer_alloc_rpc(struct pcie_device *dev)
 	if (!rpc)
 		return NULL;
 
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 	/* Initialize Root lock access, e_lock, to Root Error Status Reg */
 	spin_lock_init(&rpc->e_lock);
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 	rpc->rpd = dev;
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 	INIT_WORK(&rpc->dpc_handler, aer_isr);
 	mutex_init(&rpc->rpc_mutex);
 	init_waitqueue_head(&rpc->wait_release);
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 	/* Use PCIe bus function to store rpc into PCIe device */
 	set_service_data(dev, rpc);
 
 	return rpc;
+}
+
+static int aer_suspend(struct pcie_device *dev)
+{
+	struct aer_rpc *rpc;
+	struct pci_dev *pdev;
+	u32 reg32;
+	int pos;
+
+	rpc = get_service_data(dev);
+	if (!rpc) {
+		return 0;
+	}
+	pdev = rpc->rpd->port;
+	dev_dbg(&pdev->dev, "%s\n", __func__);
+
+	pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_ERR);
+	/* Disable Root's interrupt */
+	pci_read_config_dword(pdev, pos + PCI_ERR_ROOT_COMMAND, &reg32);
+	reg32 &= ~ROOT_PORT_INTR_ON_MESG_MASK;
+	pci_write_config_dword(pdev, pos + PCI_ERR_ROOT_COMMAND, reg32);
+
+	return 0;
+}
+
+static int aer_resume(struct pcie_device *dev)
+{
+	struct aer_rpc *rpc;
+
+	rpc = get_service_data(dev);
+	if (!rpc) {
+		return 0;
+	}
+	dev_dbg(&rpc->rpd->port->dev, "%s\n", __func__);
+
+	aer_enable_rootport(rpc);
+	return 0;
 }
 
 /**
@@ -282,11 +336,13 @@ static void aer_remove(struct pcie_device *dev)
 	struct aer_rpc *rpc = get_service_data(dev);
 
 	if (rpc) {
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 		/* If register interrupt service, it must be free. */
 		if (rpc->isr)
 			free_irq(dev->irq, dev);
 
 		wait_event(rpc->wait_release, rpc->prod_idx == rpc->cons_idx);
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 		aer_disable_rootport(rpc);
 		kfree(rpc);
@@ -320,6 +376,7 @@ static int __devinit aer_probe(struct pcie_device *dev)
 		return -ENOMEM;
 	}
 
+#if !defined(CONFIG_PCIEAER_IRQ_PLATFORM)
 	/* Request IRQ ISR */
 	status = request_irq(dev->irq, aer_irq, IRQF_SHARED, "aerdrv", dev);
 	if (status) {
@@ -329,6 +386,7 @@ static int __devinit aer_probe(struct pcie_device *dev)
 	}
 
 	rpc->isr = 1;
+#endif /* !CONFIG_PCIEAER_IRQ_PLATFORM */
 
 	aer_enable_rootport(rpc);
 
@@ -362,7 +420,7 @@ static pci_ers_result_t aer_root_reset(struct pci_dev *dev)
 
 	/* Enable Root Port's interrupt in response to error messages */
 	pci_read_config_dword(dev, pos + PCI_ERR_ROOT_COMMAND, &reg32);
-	reg32 |= ROOT_PORT_INTR_ON_MESG_MASK;
+	reg32 |= root_port_intr_on_mesg_mask;
 	pci_write_config_dword(dev, pos + PCI_ERR_ROOT_COMMAND, reg32);
 
 	return PCI_ERS_RESULT_RECOVERED;

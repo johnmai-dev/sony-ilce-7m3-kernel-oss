@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * algif_hash: User-space interface for hash algorithms
  *

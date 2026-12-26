@@ -1,3 +1,4 @@
+/* 2012-04-12: File changed by Sony Corporation */
 /* memcontrol.h - Memory Controller
  *
  * Copyright IBM Corporation, 2007
@@ -35,10 +36,16 @@ enum mem_cgroup_page_stat_item {
 extern unsigned long mem_cgroup_isolate_pages(unsigned long nr_to_scan,
 					struct list_head *dst,
 					unsigned long *scanned, int order,
-					int mode, struct zone *z,
+					isolate_mode_t mode,
+					struct zone *z,
 					struct mem_cgroup *mem_cont,
 					int active, int file);
 
+void mem_cgroup_set_distress(struct mem_cgroup * mem);
+void mem_cgroup_reset_distress(struct mem_cgroup * mem);
+int mem_cgroup_check_distress(struct mem_cgroup * mem);
+void mem_cgroup_update_nodemask(struct mem_cgroup * mem, nodemask_t *scan_nodes);
+bool mem_cgroup_is_reclaimable(struct mem_cgroup * mem, nodemask_t *scan_nodes);
 #ifdef CONFIG_CGROUP_MEM_RES_CTLR
 /*
  * All "charge" functions with gfp_mask should use GFP_KERNEL or
@@ -122,8 +129,12 @@ extern void mem_cgroup_print_oom_info(struct mem_cgroup *memcg,
 extern void mem_cgroup_replace_page_cache(struct page *oldpage,
 					struct page *newpage);
 
+extern struct mutex memcg_memplug_migration_mutex;
 #ifdef CONFIG_CGROUP_MEM_RES_CTLR_SWAP
 extern int do_swap_account;
+#endif
+#ifdef CONFIG_SNSC_CGROUP_MEM_RES_CTLR_SWAP_LIMIT
+extern bool mem_cgroup_check_under_swap_limit(struct mem_cgroup *mem);
 #endif
 
 static inline bool mem_cgroup_disabled(void)

@@ -79,6 +79,13 @@ source "net/netlabel/Kconfig"
 
 endif # if INET
 
+config ANDROID_PARANOID_NETWORK
+	bool "Only allow certain groups to create sockets"
+	depends on ANDROID
+	default y
+	help
+		none
+
 config NETWORK_SECMARK
 	bool "Security Marking"
 	help
@@ -292,6 +299,8 @@ config NET_DROP_MONITOR
 	drop statistics, say N here.
 
 endmenu
+
+source "net/Kconfig.snsc"
 
 endmenu
 

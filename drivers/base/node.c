@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * drivers/base/node.c - basic Node class support
  */
@@ -135,8 +136,9 @@ static ssize_t node_read_meminfo(struct sys_device * dev,
 		       nid, K(node_page_state(nid, NR_ANON_PAGES)),
 #endif
 		       nid, K(node_page_state(nid, NR_SHMEM)),
-		       nid, node_page_state(nid, NR_KERNEL_STACK) *
-				THREAD_SIZE / 1024,
+		       nid, (node_page_state(nid, NR_KERNEL_STACK) -
+				get_alt_stack_count()) *
+				DEF_STACK_SIZE / 1024,
 		       nid, K(node_page_state(nid, NR_PAGETABLE)),
 		       nid, K(node_page_state(nid, NR_UNSTABLE_NFS)),
 		       nid, K(node_page_state(nid, NR_BOUNCE)),
@@ -196,7 +198,9 @@ static SYSDEV_ATTR(vmstat, S_IRUGO, node_read_vmstat, NULL);
 static ssize_t node_read_distance(struct sys_device * dev,
 			struct sysdev_attribute *attr, char * buf)
 {
+#ifndef CONFIG_ARM
 	int nid = dev->id;
+#endif
 	int len = 0;
 	int i;
 
@@ -357,6 +361,7 @@ int unregister_cpu_under_node(unsigned int cpu, unsigned int nid)
 }
 
 #ifdef CONFIG_MEMORY_HOTPLUG_SPARSE
+#ifndef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
 #define page_initialized(page)  (page->lru.next)
 
 static int get_nid_for_pfn(unsigned long pfn)
@@ -471,6 +476,7 @@ static int link_mem_sections(int nid)
 		kobject_put(&mem_blk->sysdev.kobj);
 	return err;
 }
+#endif
 
 #ifdef CONFIG_HUGETLBFS
 /*
@@ -564,8 +570,9 @@ int register_one_node(int nid)
 		}
 
 		/* link memory sections under this node */
+#ifndef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
 		error = link_mem_sections(nid);
-
+#endif
 		/* initialize work queue for memory hot plug */
 		init_node_hugetlb_work(nid);
 	}

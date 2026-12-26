@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * linux/fs/binfmt_elf.c
  *
@@ -28,6 +29,7 @@
 #include <linux/highmem.h>
 #include <linux/pagemap.h>
 #include <linux/security.h>
+#include <linux/syscalls.h>
 #include <linux/random.h>
 #include <linux/elf.h>
 #include <linux/utsname.h>
@@ -35,9 +37,14 @@
 #include <asm/uaccess.h>
 #include <asm/param.h>
 #include <asm/page.h>
+#ifdef CONFIG_KMC_NO_USER_PATCH
+#include <linux/kmc.h>
+#endif
 
 static int load_elf_binary(struct linux_binprm *bprm, struct pt_regs *regs);
+#ifdef CONFIG_BINFMT_ELF_AOUT
 static int load_elf_library(struct file *);
+#endif
 static unsigned long elf_map(struct file *, unsigned long, struct elf_phdr *,
 				int, int, unsigned long);
 
@@ -68,7 +75,11 @@ static int elf_core_dump(struct coredump_params *cprm);
 static struct linux_binfmt elf_format = {
 	.module		= THIS_MODULE,
 	.load_binary	= load_elf_binary,
+#ifdef CONFIG_BINFMT_ELF_AOUT
 	.load_shlib	= load_elf_library,
+#else
+	.load_shlib      = NULL,
+#endif
 	.core_dump	= elf_core_dump,
 	.min_coredump	= ELF_EXEC_PAGESIZE,
 };
@@ -870,6 +881,9 @@ static int load_elf_binary(struct linux_binprm *bprm, struct pt_regs *regs)
 	end_code += load_bias;
 	start_data += load_bias;
 	end_data += load_bias;
+#ifdef CONFIG_KMC_NO_USER_PATCH
+	elf_brk += PAGE_SIZE;
+#endif
 
 	/* Calling set_brk effectively mmaps the pages that we need
 	 * for the bss and break sections.  We must do this before
@@ -881,6 +895,9 @@ static int load_elf_binary(struct linux_binprm *bprm, struct pt_regs *regs)
 		send_sig(SIGKILL, current, 0);
 		goto out_free_dentry;
 	}
+#ifdef CONFIG_KMC_NO_USER_PATCH
+	__kmc_copy_supcode(elf_brk);
+#endif
 	if (likely(elf_bss != elf_brk) && unlikely(padzero(elf_bss))) {
 		send_sig(SIGSEGV, current, 0);
 		retval = -EFAULT; /* Nobody gets to see this, but.. */
@@ -1002,7 +1019,7 @@ out_free_ph:
 	kfree(elf_phdata);
 	goto out;
 }
-
+#ifdef CONFIG_BINFMT_ELF_AOUT
 /* This is really simpleminded and specialized - we are loading an
    a.out library that is given an ELF header. */
 static int load_elf_library(struct file *file)
@@ -1086,6 +1103,7 @@ out_free_ph:
 out:
 	return error;
 }
+#endif
 
 #ifdef CONFIG_ELF_CORE
 /*
@@ -1464,6 +1482,7 @@ static int fill_note_info(struct elfhdr *elf, int phdrs,
 
 	info->size = 0;
 	info->thread = NULL;
+	info->thread_notes = 0;
 
 	psinfo = kmalloc(sizeof(*psinfo), GFP_KERNEL);
 	if (psinfo == NULL)
@@ -1474,7 +1493,6 @@ static int fill_note_info(struct elfhdr *elf, int phdrs,
 	/*
 	 * Figure out how many notes we're going to need for each thread.
 	 */
-	info->thread_notes = 0;
 	for (i = 0; i < view->n; ++i)
 		if (view->regsets[i].core_note_type != 0)
 			++info->thread_notes;
@@ -1669,30 +1687,19 @@ static int elf_note_info_init(struct elf_note_info *info)
 		return 0;
 	info->psinfo = kmalloc(sizeof(*info->psinfo), GFP_KERNEL);
 	if (!info->psinfo)
-		goto notes_free;
+		return 0;
 	info->prstatus = kmalloc(sizeof(*info->prstatus), GFP_KERNEL);
 	if (!info->prstatus)
-		goto psinfo_free;
+		return 0;
 	info->fpu = kmalloc(sizeof(*info->fpu), GFP_KERNEL);
 	if (!info->fpu)
-		goto prstatus_free;
+		return 0;
 #ifdef ELF_CORE_COPY_XFPREGS
 	info->xfpu = kmalloc(sizeof(*info->xfpu), GFP_KERNEL);
 	if (!info->xfpu)
-		goto fpu_free;
+		return 0;
 #endif
 	return 1;
-#ifdef ELF_CORE_COPY_XFPREGS
- fpu_free:
-	kfree(info->fpu);
-#endif
- prstatus_free:
-	kfree(info->prstatus);
- psinfo_free:
-	kfree(info->psinfo);
- notes_free:
-	kfree(info->notes);
-	return 0;
 }
 
 static int fill_note_info(struct elfhdr *elf, int phdrs,

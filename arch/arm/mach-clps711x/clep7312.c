@@ -1,3 +1,4 @@
+/* 2011-11-05: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/mach-clps711x/clep7312.c
  *
@@ -32,6 +33,7 @@ fixup_clep7312(struct machine_desc *desc, struct tag *tags,
 	mi->nr_banks=1;
 	mi->bank[0].start = 0xc0000000;
 	mi->bank[0].size = 0x01000000;
+	mi->bank[0].node = 0;
 }
 
 

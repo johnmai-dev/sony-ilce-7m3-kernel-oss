@@ -1,3 +1,4 @@
+/* 2011-09-04: File changed by Sony Corporation */
 /*
  *  linux/include/linux/mmc/host.h
  *
@@ -254,7 +255,14 @@ struct mmc_host {
 	unsigned int		disable_delay;	/* disable delay in msecs */
 	struct delayed_work	disable;	/* disabling work */
 
+#ifdef CONFIG_ARCH_EMXX
+#define MMC_CARD_MAX_NUM	4
+	struct mmc_card		*card[MMC_CARD_MAX_NUM];	/* device attached to this host */
+	unsigned char 		card_num;	/* card num */
+	unsigned int 		select;		/* select card status */
+#else
 	struct mmc_card		*card;		/* device attached to this host */
+#endif
 
 	wait_queue_head_t	wq;
 	struct task_struct	*claimer;	/* task that has host claimed */
@@ -267,6 +275,7 @@ struct mmc_host {
 
 	unsigned int		sdio_irqs;
 	struct task_struct	*sdio_irq_thread;
+	bool			sdio_irq_pending;
 	atomic_t		sdio_irq_thread_abort;
 
 	mmc_pm_flag_t		pm_flags;	/* requested pm features */
@@ -312,6 +321,7 @@ extern void mmc_request_done(struct mmc_host *, struct mmc_request *);
 static inline void mmc_signal_sdio_irq(struct mmc_host *host)
 {
 	host->ops->enable_sdio_irq(host, 0);
+	host->sdio_irq_pending = true;
 	wake_up_process(host->sdio_irq_thread);
 }
 

@@ -1,3 +1,4 @@
+/* 2013-03-21: File changed by Sony Corporation */
 /*
  * Simple stack backtrace regression test module
  *
@@ -16,6 +17,10 @@
 #include <linux/module.h>
 #include <linux/sched.h>
 #include <linux/stacktrace.h>
+#include <linux/backtracetest.h>
+
+int backtrace_test_irq_target;
+int backtrace_test_irq_count;
 
 static void backtrace_test_normal(void)
 {
@@ -45,6 +50,14 @@ static void backtrace_test_irq(void)
 	wait_for_completion(&backtrace_work);
 }
 
+void backtrace_test_hard_irq(void)
+{
+	printk("Testing a backtrace from hard irq context.\n");
+	printk("The following trace is a kernel self test and not a bug!\n");
+	dump_stack();
+}
+
+
 #ifdef CONFIG_STACKTRACE
 static void backtrace_test_saved(void)
 {
@@ -69,7 +82,7 @@ static void backtrace_test_saved(void)
 }
 #endif
 
-static int backtrace_regression_test(void)
+int backtrace_regression_test(void)
 {
 	printk("====[ backtrace testing ]===========\n");
 

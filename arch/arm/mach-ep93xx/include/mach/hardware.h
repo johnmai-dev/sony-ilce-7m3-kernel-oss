@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * arch/arm/mach-ep93xx/include/mach/hardware.h
  */
@@ -7,8 +8,6 @@
 
 #include <mach/ep93xx-regs.h>
 #include <mach/platform.h>
-
-#define pcibios_assign_all_busses()	0
 
 /*
  * The EP93xx has two external crystal oscillators.  To generate the

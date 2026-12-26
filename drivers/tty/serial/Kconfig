@@ -323,6 +323,21 @@ config SERIAL_AMBA_PL011_CONSOLE
 	  your boot loader (lilo or loadlin) about how to pass options to the
 	  kernel at boot time.)
 
+config SERIAL_AMBA2
+	tristate "CXD4105 AMBA serial port support"
+	depends on (ARM_AMBA && ARCH_EJ)
+	select SERIAL_CORE
+
+config SERIAL_AMBA2_CONSOLE
+	bool "Support for console on CXD4105 AMBA serial port"
+	depends on SERIAL_AMBA2=y
+	select SERIAL_CORE_CONSOLE
+
+config SERIAL_AMBA2_CONSOLE_ALWAYS_ALIVE
+	bool "Always supply clock to AMBA serial console"
+	depends on SERIAL_AMBA2_CONSOLE
+	default y
+
 config SERIAL_SB1250_DUART
 	tristate "BCM1xxx on-chip DUART serial support"
 	depends on SIBYTE_SB1xxx_SOC=y
@@ -458,7 +473,7 @@ config SERIAL_SAMSUNG_UARTS
 	int
 	depends on ARM && PLAT_SAMSUNG
 	default 2 if ARCH_S3C2400
-	default 6 if ARCH_S5P6450
+	default 6 if CPU_S5P6450
 	default 4 if SERIAL_SAMSUNG_UARTS_4
 	default 3
 	help
@@ -1634,5 +1649,7 @@ config SERIAL_XILINX_PS_UART_CONSOLE
 	select SERIAL_CORE_CONSOLE
 	help
 	  Enable a Xilinx PS UART port to be the system console.
+
+source drivers/tty/serial/Kconfig.snsc
 
 endmenu

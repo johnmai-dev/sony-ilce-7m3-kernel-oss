@@ -1,3 +1,4 @@
+/* 2013-05-09: File changed by Sony Corporation */
 /*
  * mm/readahead.c - address_space-level file readahead.
  *
@@ -17,6 +18,7 @@
 #include <linux/task_io_accounting_ops.h>
 #include <linux/pagevec.h>
 #include <linux/pagemap.h>
+#include <linux/ssboot.h>
 
 /*
  * Initialise a struct file's readahead state.  Assumes that the caller has
@@ -505,6 +507,9 @@ void page_cache_sync_readahead(struct address_space *mapping,
 			       pgoff_t offset, unsigned long req_size)
 {
 	/* no read-ahead */
+	if (ssboot_optimizer_is_profiling() ||
+		ssboot_is_rewriting())
+		return;
 	if (!ra->ra_pages)
 		return;
 
@@ -541,6 +546,9 @@ page_cache_async_readahead(struct address_space *mapping,
 			   unsigned long req_size)
 {
 	/* no read-ahead */
+	if (ssboot_optimizer_is_profiling() ||
+		ssboot_is_rewriting())
+		return;
 	if (!ra->ra_pages)
 		return;
 

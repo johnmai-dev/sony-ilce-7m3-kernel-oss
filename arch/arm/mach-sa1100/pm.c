@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * SA1100 Power Management Routines
  *
@@ -29,6 +30,7 @@
 
 #include <mach/hardware.h>
 #include <asm/memory.h>
+#include <asm/suspend.h>
 #include <asm/system.h>
 #include <asm/mach/time.h>
 
@@ -76,8 +78,6 @@ static int sa11x0_pm_enter(suspend_state_t state)
 
 	/* go zzz */
 	sa1100_cpu_suspend(PLAT_PHYS_OFFSET - PAGE_OFFSET);
-
-	cpu_init();
 
 	/*
 	 * Ensure not to come back here if it wasn't intended

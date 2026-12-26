@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_MM_H
 #define _LINUX_MM_H
 
@@ -26,6 +27,10 @@ struct writeback_control;
 extern unsigned long max_mapnr;
 #endif
 
+#ifdef CONFIG_SNSC_MEMPLUG
+#define MEM_HOTPLUG_NID	1
+#endif
+
 extern unsigned long num_physpages;
 extern unsigned long totalram_pages;
 extern void * high_memory;
@@ -45,6 +50,75 @@ extern int sysctl_legacy_va_layout;
 
 /* to align the pointer to the (next) page boundary */
 #define PAGE_ALIGN(addr) ALIGN(addr, PAGE_SIZE)
+
+typedef unsigned __bitwise__ reclaim_mode_t;
+
+struct scan_control {
+	/* Incremented by the number of inactive pages that were scanned */
+	unsigned long nr_scanned;
+
+	/* Number of pages freed so far during a call to shrink_zones() */
+	unsigned long nr_reclaimed;
+
+	/* How many pages shrink_list() should reclaim */
+	unsigned long nr_to_reclaim;
+
+	unsigned long hibernation_mode;
+
+	/* This context's GFP mask */
+	gfp_t gfp_mask;
+
+	int may_writepage;
+
+	/* Can mapped pages be reclaimed? */
+	int may_unmap;
+
+	/* Can pages be swapped as part of reclaim? */
+	int may_swap;
+
+	int swappiness;
+
+	int order;
+#ifdef CONFIG_KSWAPD_SHOULD_ONLY_WAIT_ON_IO_IF_THERE_IS_IO
+        /*
+        * Pages that have (or should have) IO pending.  If we run into
+        * a lot of these, we're better off waiting a little for IO to
+        * finish rather than scanning more pages in the VM.
+        */
+        int nr_io_pages;
+#endif
+
+	/*
+	 * Intend to reclaim enough continuous memory rather than reclaim
+	 * enough amount of memory. i.e, mode for high order allocation.
+	 */
+	reclaim_mode_t reclaim_mode;
+
+	/* Which cgroup do we reclaim from */
+	struct mem_cgroup *mem_cgroup;
+
+	/*
+	 * Nodemask of nodes allowed by the caller. If NULL, all nodes
+	 * are scanned.
+	 */
+	nodemask_t	*nodemask;
+
+	/* If non-zero, all pages are certainly scanned. */
+	int force_scan;
+};
+
+#ifdef CONFIG_SNSC_RELEASE_ON_HOTREMOVE
+#ifdef CONFIG_SNSC_MM_WAIT_PAGEWRITEBACK
+unsigned long shrink_page_list(struct list_head *page_list,
+			       struct zone * zone,
+			       struct scan_control *sc,
+			       int priority);
+#else
+unsigned long shrink_page_list(struct list_head *page_list,
+			       struct zone * zone,
+			       struct scan_control *sc);
+#endif /* CONFIG_SNSC_MM_WAIT_PAGEWRITEBACK */
+#endif /* CONFIG_SNSC_RELEASE_ON_HOTREMOVE */
 
 /*
  * Linux kernel virtual memory manager primitives.
@@ -590,7 +664,11 @@ static inline pte_t maybe_mkwrite(pte_t pte, struct vm_area_struct *vma)
  * classic sparse no space for node:  | SECTION |     ZONE    | ... | FLAGS |
  */
 #if defined(CONFIG_SPARSEMEM) && !defined(CONFIG_SPARSEMEM_VMEMMAP)
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+#define SECTIONS_WIDTH		0
+#else
 #define SECTIONS_WIDTH		SECTIONS_SHIFT
+#endif
 #else
 #define SECTIONS_WIDTH		0
 #endif
@@ -641,8 +719,15 @@ static inline pte_t maybe_mkwrite(pte_t pte, struct vm_area_struct *vma)
 
 #define ZONEID_PGSHIFT		(ZONEID_PGOFF * (ZONEID_SHIFT != 0))
 
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+#if SECTIONS_SHIFT > 16
+#error Section size is too small.
+#endif
+#else
 #if SECTIONS_WIDTH+NODES_WIDTH+ZONES_WIDTH > BITS_PER_LONG - NR_PAGEFLAGS
-#error SECTIONS_WIDTH+NODES_WIDTH+ZONES_WIDTH > BITS_PER_LONG - NR_PAGEFLAGS
+#error SECTIONS_WIDTH+NODES_WIDTH+ZONES_WIDTH > BITS_PER_LONG - NR_PAGEFLAGS \
+please check CONFIG_SNSC_SPARSE_SECTION_SHIFT OR set CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+#endif
 #endif
 
 #define ZONES_MASK		((1UL << ZONES_WIDTH) - 1)
@@ -694,13 +779,21 @@ static inline struct zone *page_zone(struct page *page)
 #if defined(CONFIG_SPARSEMEM) && !defined(CONFIG_SPARSEMEM_VMEMMAP)
 static inline void set_page_section(struct page *page, unsigned long section)
 {
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+	page->section_nr = section;
+#else
 	page->flags &= ~(SECTIONS_MASK << SECTIONS_PGSHIFT);
 	page->flags |= (section & SECTIONS_MASK) << SECTIONS_PGSHIFT;
+#endif
 }
 
 static inline unsigned long page_to_section(struct page *page)
 {
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+	return page->section_nr;
+#else
 	return (page->flags >> SECTIONS_PGSHIFT) & SECTIONS_MASK;
+#endif
 }
 #endif
 
@@ -870,6 +963,9 @@ extern bool skip_free_areas_node(unsigned int flags, int nid);
 
 int shmem_lock(struct file *file, int lock, struct user_struct *user);
 struct file *shmem_file_setup(const char *name, loff_t size, unsigned long flags);
+#ifdef CONFIG_ANDROID
+void shmem_set_file(struct vm_area_struct *vma, struct file *file);
+#endif
 int shmem_zero_setup(struct vm_area_struct *);
 
 extern int can_do_mlock(void);
@@ -993,6 +1089,15 @@ int get_user_pages(struct task_struct *tsk, struct mm_struct *mm,
 			struct page **pages, struct vm_area_struct **vmas);
 int get_user_pages_fast(unsigned long start, int nr_pages, int write,
 			struct page **pages);
+#ifdef CONFIG_EJ_GUP_EXPAND
+int get_user_pages_noncoherent(struct task_struct *tsk, struct mm_struct *mm,
+			       unsigned long start, int nr_pages, int write,
+			       int force, struct page **pages,
+			       struct vm_area_struct **vmas);
+int get_user_pages_noncoherent_fast(unsigned long start, int nr_pages,
+				    int write, struct page **pages);
+#endif /* CONFIG_EJ_GUP_EXPAND */
+
 struct page *get_dump_page(unsigned long addr);
 
 extern int try_to_release_page(struct page * page, gfp_t gfp_mask);
@@ -1229,26 +1334,58 @@ static inline pmd_t *pmd_alloc(struct mm_struct *mm, pud_t *pud, unsigned long a
  * overflow into the next struct page (as it might with DEBUG_SPINLOCK).
  * When freeing, reset page->mapping so free_pages_check won't complain.
  */
+#ifndef CONFIG_PREEMPT_RT_FULL
+
 #define __pte_lockptr(page)	&((page)->ptl)
-#define pte_lock_init(_page)	do {					\
-	spin_lock_init(__pte_lockptr(_page));				\
-} while (0)
+
+static inline struct page *pte_lock_init(struct page *page)
+{
+	spin_lock_init(__pte_lockptr(page));
+	return page;
+}
+
 #define pte_lock_deinit(page)	((page)->mapping = NULL)
+
+#else /* !PREEMPT_RT_FULL */
+
+/*
+ * On PREEMPT_RT_FULL the spinlock_t's are too large to embed in the
+ * page frame, hence it only has a pointer and we need to dynamically
+ * allocate the lock when we allocate PTE-pages.
+ *
+ * This is an overall win, since only a small fraction of the pages
+ * will be PTE pages under normal circumstances.
+ */
+
+#define __pte_lockptr(page)	((page)->ptl)
+
+extern struct page *pte_lock_init(struct page *page);
+extern void pte_lock_deinit(struct page *page);
+
+#endif /* PREEMPT_RT_FULL */
+
 #define pte_lockptr(mm, pmd)	({(void)(mm); __pte_lockptr(pmd_page(*(pmd)));})
 #else	/* !USE_SPLIT_PTLOCKS */
 /*
  * We use mm->page_table_lock to guard all pagetable pages of the mm.
  */
-#define pte_lock_init(page)	do {} while (0)
+static inline struct page *pte_lock_init(struct page *page) { return page; }
 #define pte_lock_deinit(page)	do {} while (0)
 #define pte_lockptr(mm, pmd)	({(void)(pmd); &(mm)->page_table_lock;})
 #endif /* USE_SPLIT_PTLOCKS */
 
-static inline void pgtable_page_ctor(struct page *page)
+static inline struct page *__pgtable_page_ctor(struct page *page)
 {
-	pte_lock_init(page);
-	inc_zone_page_state(page, NR_PAGETABLE);
+	page = pte_lock_init(page);
+	if (page)
+		inc_zone_page_state(page, NR_PAGETABLE);
+	return page;
 }
+
+#define pgtable_page_ctor(page)				\
+do {							\
+	page = __pgtable_page_ctor(page);		\
+} while (0)
 
 static inline void pgtable_page_dtor(struct page *page)
 {
@@ -1542,6 +1679,8 @@ int vm_insert_pfn(struct vm_area_struct *vma, unsigned long addr,
 			unsigned long pfn);
 int vm_insert_mixed(struct vm_area_struct *vma, unsigned long addr,
 			unsigned long pfn);
+int vm_iomap_memory(struct vm_area_struct *vma, phys_addr_t start, unsigned long len);
+
 
 struct page *follow_page(struct vm_area_struct *, unsigned long address,
 			unsigned int foll_flags);
@@ -1555,6 +1694,9 @@ struct page *follow_page(struct vm_area_struct *, unsigned long address,
 #define FOLL_MLOCK	0x40	/* mark page as mlocked */
 #define FOLL_SPLIT	0x80	/* don't return transhuge pages, split them */
 #define FOLL_HWPOISON	0x100	/* check page is hwpoisoned */
+#ifdef CONFIG_EJ_GUP_EXPAND
+#define FOLL_DONTNEED_ICACHE_COHERENCY 0x1000
+#endif /* CONFIG_EJ_GUP_EXPAND */
 
 typedef int (*pte_fn_t)(pte_t *pte, pgtable_t token, unsigned long addr,
 			void *data);
@@ -1659,6 +1801,30 @@ extern void copy_user_huge_page(struct page *dst, struct page *src,
 				unsigned long addr, struct vm_area_struct *vma,
 				unsigned int pages_per_huge_page);
 #endif /* CONFIG_TRANSPARENT_HUGEPAGE || CONFIG_HUGETLBFS */
+
+#ifdef CONFIG_FS_XIP
+extern int xip_file_fault(struct vm_area_struct *vma, struct vm_fault *vmf);
+#endif
+
+extern void set_reclaim_mode(int priority, struct scan_control *sc,
+				   bool sync);
+
+#ifdef CONFIG_SNSC_PAGE_EVENT_TRACE
+extern void trace_page_event(struct page *page,
+			    int numpages, unsigned long event);
+extern void dump_page_event(struct page *page);
+#else
+static inline void trace_page_event(struct page *page,
+				   int numpages, unsigned long event)
+{
+	/* do nothing */
+}
+
+static inline void dump_page_event(struct page *page)
+{
+	/* do nothing */
+}
+#endif
 
 #endif /* __KERNEL__ */
 #endif /* _LINUX_MM_H */

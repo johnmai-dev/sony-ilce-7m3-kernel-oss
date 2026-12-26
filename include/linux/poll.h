@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #ifndef _LINUX_POLL_H
 #define _LINUX_POLL_H
 
@@ -16,7 +17,11 @@
 extern struct ctl_table epoll_table[]; /* for sysctl */
 /* ~832 bytes of stack space used max in sys_select/sys_poll before allocating
    additional memory. */
+#if defined(CONFIG_4KSTACKS) || defined(CONFIG_SNSC_MULTI_STACK_SIZES) || defined(CONFIG_STACK_EXTENSIONS)
+#define MAX_STACK_ALLOC 448
+#else
 #define MAX_STACK_ALLOC 832
+#endif
 #define FRONTEND_STACK_ALLOC	256
 #define SELECT_STACK_ALLOC	FRONTEND_STACK_ALLOC
 #define POLL_STACK_ALLOC	FRONTEND_STACK_ALLOC
@@ -80,6 +85,8 @@ static inline int poll_schedule(struct poll_wqueues *pwq, int state)
 {
 	return poll_schedule_timeout(pwq, state, NULL, 0);
 }
+
+extern void poll_wait_set_exclusive(poll_table *p);
 
 /*
  * Scalable version of the fd_set.

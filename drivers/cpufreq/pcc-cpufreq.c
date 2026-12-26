@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  pcc-cpufreq.c - Processor Clocking Control firmware cpufreq interface
  *

@@ -129,6 +129,89 @@ s64 div64_s64(s64 dividend, s64 divisor)
 EXPORT_SYMBOL(div64_s64);
 #endif
 
+uint64_t udivmod64(uint64_t dividend, uint64_t divisor, uint64_t *rem)
+{
+	uint32_t dh,dl, nl, r, q;
+	uint32_t msb, lsh;
+	uint64_t nh;
+
+	if (dividend < divisor) {
+		*rem = dividend;
+		return 0ULL;
+	}
+
+	dl = divisor;
+	dh = divisor >> 32;
+	if (dh == 0) {  /* (64bit)/(32bit) */
+		*rem = do_div(dividend, dl); /* quot is stored in arg1 */
+		return dividend;
+	}
+
+	/* Normalize divisor(bit63=1) to utilize do_div()
+             dh:dl = NORM(divisor)	; dh:32bit, dl:32bit
+             nh:nl = NORM(dividend)	; nh:64bit, nl:32bit
+               2^31 <= dh < 2^32	; bit31 = 1
+               dh <= nh < 2^63		; divisor >= 2^32
+	   quot = nh:nl/dh:dl
+	   nh/(dh+1) <= quot <= nh/dh
+	     quot < 2^32		; nh < 2^63  &&  dh >= 2^31
+	   nh/dh - nh/(dh+1) = (nh*(dh+1) - nh*dh)/(dh*(dh+1))
+	     = nh/(dh*(dh+1)) < nh/(dh*dh) < (2^63/2^62) = 2
+	   quot = nh/dh or nh/dh - 1
+	*/
+	msb = fls(dh);		/* 1..32 */
+	lsh = 32 - msb;		/* 0..31 */
+	/* dh:dl = divisor << lsh */
+	dl = divisor << lsh;
+	dh = divisor >> msb;	/* dh: bit31 = 1 */
+	/* nh:nl = dividend << lsh */
+	nl = dividend << lsh;
+	nh = dividend >> msb;	/* nh: bit63 = 0 (msb >= 1) */
+	/* q = nh/dh */
+	r = do_div(nh, dh); /* quot is stored in arg1 */
+	q = nh;
+	/* if dh:dl * q > nh:nl then q--
+	     nh = dh * q + r
+	     (dh<<32) * q + dl * q > ((dh * q + r)<<32) + nl
+	     dl * q > (r<<32) + nl
+	*/
+	if ((uint64_t)dl * q > ((uint64_t)r << 32) + nl)
+		q--;
+
+	*rem = dividend - divisor * q;
+	return (uint64_t)q;
+}
+
+int64_t divmod64(int64_t dividend, int64_t divisor, int64_t *rem)
+{
+	int dividend_sign, divisor_sign;
+	uint64_t dividend_abs, divisor_abs, rem_abs;
+	uint64_t q_abs;
+	int64_t q;
+
+	/* normalize dividend */
+	if (dividend < 0) {
+		dividend_abs = -dividend;
+		dividend_sign = -1;
+	} else {
+		dividend_abs = dividend;
+		dividend_sign = 1;
+	}
+	/* normalize divisor */
+	if (divisor < 0) {
+		divisor_abs = -divisor;
+		divisor_sign = -1;
+	} else {
+		divisor_abs = divisor;
+		divisor_sign = 1;
+	}
+
+	q_abs = udivmod64(dividend_abs, divisor_abs, &rem_abs);
+
+	q = (dividend_sign != divisor_sign) ? -q_abs : q_abs;
+	*rem = dividend - divisor * q;
+	return q;
+}
 #endif /* BITS_PER_LONG == 32 */
 
 /*

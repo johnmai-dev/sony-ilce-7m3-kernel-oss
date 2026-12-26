@@ -16,14 +16,33 @@ config STRICT_DEVMEM
 
           If in doubt, say Y.
 
+# Preempt-RT related
+config SNSC_DISABLE_WANT_INTERRUPTS_ON_CTXSW
+	bool "Do not enable interrupts over context switch"
+	default n
+	depends on SNSC
+	select EJ_SIMPLE_ASID if SMP
+	help
+	  The default behaviour of the kernel.org kernel is:
+	     switch_mm() may do a full cache flush over the context switch,
+	     so enable interrupts over the context switch to avoid high
+	     latency.
+          If IRQ is disabled in context_switch(), deadlock might happen on
+	  SMP system if the IPI is used to broadcast the reset_context() in
+	  function context_switch().
+
+	  Say Y to not enable interrupts over the context switch.
+	  Most people should say N here.
+
 # RMK wants arm kernels compiled with frame pointers or stack unwinding.
 # If you know what you are doing and are willing to live without stack
 # traces, you can get a slightly smaller kernel by setting this option to
 # n, but then RMK will have to kill you ;).
 config FRAME_POINTER
-	bool
+	bool "frame pointer support"
 	depends on !THUMB2_KERNEL
 	default y if !ARM_UNWIND || FUNCTION_GRAPH_TRACER
+	depends on !ARM_UNWIND
 	help
 	  If you say N here, the resulting kernel will be slightly smaller and
 	  faster. However, if neither FRAME_POINTER nor ARM_UNWIND are enabled,
@@ -45,6 +64,21 @@ config OLD_MCOUNT
 	bool
 	depends on FUNCTION_TRACER && FRAME_POINTER
 	default y
+
+config FRAME_POINTER_EXCEPTION_WALL
+	bool "Do not allow stack traces past an exception frame"
+	depends on FRAME_POINTER
+	default n
+	help
+	  If modules are built without frame pointers then unwinding a stack
+	  past an exception into the module will be unpredictable, and may
+	  result in a crash.  If you say Y here, stack unwinds will not
+	  continue past an exception frame.
+
+	  This option should not normally be needed because your modules were
+	  compiled with your kernel's configuration, weren't they???
+
+	  Most people should say N here.
 
 config DEBUG_USER
 	bool "Verbose user fault messages"

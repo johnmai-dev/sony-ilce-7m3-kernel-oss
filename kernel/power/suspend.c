@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * kernel/power/suspend.c - Suspend to RAM and standby functionality.
  *
@@ -23,13 +24,39 @@
 #include <linux/slab.h>
 #include <linux/suspend.h>
 #include <linux/syscore_ops.h>
+#include <linux/snsc_boot_time.h>
+#include <linux/ftrace.h>
 #include <trace/events/power.h>
+#include <linux/ksm.h>
+#include <linux/reboot.h>
+#ifdef CONFIG_SNSC_SSBOOT
+#include <linux/ssboot.h>
+#endif
+
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+extern int suspend_remount(void);
+extern int resume_remount(void);
+#endif
 
 #include "power.h"
+
+static volatile int pm_prevent_suspend = 0;
+
+void pm_suspend_stop(int stop)
+{
+	pm_prevent_suspend = stop;
+	smp_mb();
+}
 
 const char *const pm_states[PM_SUSPEND_MAX] = {
 	[PM_SUSPEND_STANDBY]	= "standby",
 	[PM_SUSPEND_MEM]	= "mem",
+#if defined (CONFIG_SNSC_SSBOOT) && !defined(CONFIG_WARM_BOOT_IMAGE)
+	[PM_SUSPEND_SNAPSHOT]   = "snapshot",
+#endif
+#ifdef CONFIG_WARM_BOOT_IMAGE
+	[PM_SUSPEND_DISK]	= "warm",
+#endif
 };
 
 static const struct platform_suspend_ops *suspend_ops;
@@ -66,6 +93,8 @@ int suspend_valid_only_mem(suspend_state_t state)
 	return state == PM_SUSPEND_MEM;
 }
 
+int resume_phase = 0;
+
 static int suspend_test(int level)
 {
 #ifdef CONFIG_PM_DEBUG
@@ -78,13 +107,69 @@ static int suspend_test(int level)
 	return 0;
 }
 
+#ifdef CONFIG_SNSC_SSBOOT
+static int suspend_prepare_ssboot(int kernel_task_only)
+{
+	int error;
+
+	if (!kernel_task_only && freeze_tasks(FREEZER_USER_SPACE)) {
+		error = -EAGAIN;
+		return error;
+	}
+
+#ifdef CONFIG_UNIPAGE
+	if(!ssboot_is_profiling() && !ssboot_is_rewriting())
+		ssboot_full_scan_merge_sync();
+#endif
+
+#ifdef CONFIG_WARM_BOOT_IMAGE
+	if (get_ssboot_stat() == SSBOOT_CREATE_OPTSSBI) {
+		error = ssboot_optimizer_optimize();
+	} else {
+		error = ssboot_prepare();
+	}
+#else
+	error = ssboot_prepare();
+#endif
+
+	if (error) {
+		return error;
+	}
+
+#ifdef CONFIG_SNSC_SAFE_SUSPEND
+	/*
+	 * Because sync_filesystem() called from
+	 * suspend_remount() wakes up bdi threads, and wait
+	 * for completion of it. Because bdi threads are
+	 * freezable, we have to remount before freezing that
+	 * tasks.
+	 */
+	if (suspend_remount()) {
+		error = -EIO;
+		return error;
+	}
+#endif
+
+	if (freeze_tasks(FREEZER_KERNEL_THREADS)) {
+		error = -EAGAIN;
+		return error;
+	}
+
+	return 0;
+}
+#endif /* CONFIG_SNSC_SSBOOT */
+
 /**
  *	suspend_prepare - Do prep work before entering low-power state.
  *
  *	This is common code that is called for each state that we're entering.
  *	Run suspend notifiers, allocate a console and stop all processes.
  */
+#ifdef CONFIG_SNSC_SSBOOT
+static int suspend_prepare(suspend_state_t state)
+#else
 static int suspend_prepare(void)
+#endif
 {
 	int error;
 
@@ -101,10 +186,38 @@ static int suspend_prepare(void)
 	if (error)
 		goto Finish;
 
+#if defined (CONFIG_SNSC_SSBOOT) && !defined (CONFIG_WARM_BOOT_IMAGE)
+	if (state == PM_SUSPEND_SNAPSHOT) {
+		error = suspend_prepare_ssboot(0);
+		if (error)
+			goto Thaw;
+	} else
+#endif
 	error = suspend_freeze_processes();
-	if (!error)
+	if (!error) {
+#if defined (CONFIG_UNIPAGE) && defined (CONFIG_WARM_BOOT_IMAGE) && \
+	defined (CONFIG_SNSC_SSBOOT)
+		if(!ssboot_is_profiling() && !ssboot_is_rewriting())
+			ssboot_full_scan_merge_sync();
+#endif
+#ifndef CONFIG_SNSC_SSBOOT
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+#error		"This code may cause hang on v2.6.35 or later."
+		(void) suspend_remount();
+#endif
+#endif /* CONFIG_SNSC_SSBOOT */
 		return 0;
+	}
+	else {
+#ifdef CONFIG_EJ_SUSPEND_FREEZE_ERROR
+              printk(KERN_ERR "PM: suspend_freeze_processes failed\n");
+              BUG();
+#endif /* CONFIG_EJ_SUSPEND_FREEZE_ERROR */
+	}
 
+#ifdef CONFIG_SNSC_SSBOOT
+ Thaw:
+#endif
 	suspend_thaw_processes();
 	usermodehelper_enable();
  Finish:
@@ -156,6 +269,16 @@ static int suspend_enter(suspend_state_t state)
 	if (suspend_test(TEST_PLATFORM))
 		goto Platform_wake;
 
+#ifdef CONFIG_SNSC_SSBOOT
+	/* Make sure all free pages linked to free list. */
+	drain_all_pages();
+
+	/* Make sure all page caches linked to LRU list. */
+	error = lru_add_drain_all();
+	if (error)
+		goto Platform_wake;
+#endif
+
 	error = disable_nonboot_cpus();
 	if (error || suspend_test(TEST_CPUS))
 		goto Enable_cpus;
@@ -163,14 +286,26 @@ static int suspend_enter(suspend_state_t state)
 	arch_suspend_disable_irqs();
 	BUG_ON(!irqs_disabled());
 
+	system_state = SYSTEM_SUSPEND;
+
+	BOOT_TIME_ADD1("PM: suspend enter");
 	error = syscore_suspend();
 	if (!error) {
 		if (!(suspend_test(TEST_CORE) || pm_wakeup_pending())) {
 			error = suspend_ops->enter(state);
+			if (!error)
+				resume_phase = 1;
 			events_check_enabled = false;
 		}
+		printk("PM: Low-level resume complete.\n");
 		syscore_resume();
 	}
+#ifdef CONFIG_SNSC_BOOT_TIME
+      boot_time_resume();
+#endif
+	BOOT_TIME_ADD1("PM: resume start");
+
+	system_state = SYSTEM_RUNNING;
 
 	arch_suspend_enable_irqs();
 	BUG_ON(irqs_disabled());
@@ -181,8 +316,9 @@ static int suspend_enter(suspend_state_t state)
  Platform_wake:
 	if (suspend_ops->wake)
 		suspend_ops->wake();
-
+	printk("PM: Waking up from system sleep.");
 	dpm_resume_noirq(PMSG_RESUME);
+	BOOT_TIME_ADD1("PM: device resumed(noirq)");
 
  Platform_finish:
 	if (suspend_ops->finish)
@@ -204,12 +340,16 @@ int suspend_devices_and_enter(suspend_state_t state)
 		return -ENOSYS;
 
 	trace_machine_suspend(state);
+#ifdef CONFIG_SNSC_SSBOOT
+ Rewrite:
+#endif
 	if (suspend_ops->begin) {
 		error = suspend_ops->begin(state);
 		if (error)
 			goto Close;
 	}
 	suspend_console();
+	ftrace_stop();
 	suspend_test_start();
 	error = dpm_suspend_start(PMSG_SUSPEND);
 	if (error) {
@@ -220,17 +360,84 @@ int suspend_devices_and_enter(suspend_state_t state)
 	if (suspend_test(TEST_DEVICES))
 		goto Recover_platform;
 
+#ifdef CONFIG_SNSC_SSBOOT
 	error = suspend_enter(state);
+#else
+	suspend_enter(state);
+#endif
 
  Resume_devices:
 	suspend_test_start();
 	dpm_resume_end(PMSG_RESUME);
+	BOOT_TIME_ADD1("PM: device resumed");
 	suspend_test_finish("resume devices");
+	ftrace_start();
 	resume_console();
  Close:
 	if (suspend_ops->end)
 		suspend_ops->end();
+	resume_phase = 0;
 	trace_machine_suspend(PWR_EVENT_EXIT);
+
+#ifdef CONFIG_SNSC_SSBOOT
+#ifdef CONFIG_WARM_BOOT_IMAGE
+	if (!error && get_ssboot_stat() == SSBOOT_PROFILE) {
+		error = ssboot_optimizer_start_profiling();
+		if (error < 0) {
+			printk("ssboot_optimizer_start_profiling() failed\n");
+		}
+	}
+	else if (!error &&
+		 get_ssboot_stat() == SSBOOT_CREATE_OPTSSBI) {
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+		(void) resume_remount();
+#endif
+		/* thaw kernel threads only */
+#ifdef CONFIG_SNSC_SAVE_AFFINITY
+		printk("Restore affinity.\n");
+		restore_affinity();
+#endif /* CONFIG_SNSC_SAVE_AFFINITY */
+		thaw_tasks(true);
+		thaw_workqueues();
+
+		/* prepare for suspend again */
+		error = suspend_prepare_ssboot(1);
+		if (!error) {
+			goto Rewrite;
+		}
+	}
+#else /* !CONFIG_WARM_BOOT_IMAGE */
+	if (state == PM_SUSPEND_SNAPSHOT) {
+		int ret;
+		if (!error && ssboot_is_writing()) {
+#ifdef CONFIG_SNSC_SAFE_SUSPEND
+			resume_remount();
+#endif
+			/* thaw kernel threads only */
+			thaw_tasks(true);
+			error = ssboot_write();
+		}
+		ret = ssboot_finish();
+		if (!error) {
+			error = ret;
+		}
+		if (!error && ssboot_is_rewriting()) {
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+			(void) resume_remount();
+#endif
+			/* thaw kernel threads only */
+			thaw_tasks(true);
+			thaw_workqueues();
+
+			/* prepare for suspend again */
+			error = suspend_prepare_ssboot(1);
+			if (!error) {
+				goto Rewrite;
+			}
+		}
+	}
+#endif /* CONFIG_WARM_BOOT_IMAGE */
+#endif /* CONFIG_SNSC_SSBOOT */
 	return error;
 
  Recover_platform:
@@ -247,11 +454,22 @@ int suspend_devices_and_enter(suspend_state_t state)
  */
 static void suspend_finish(void)
 {
+#ifdef	CONFIG_SNSC_SAFE_SUSPEND
+	(void) resume_remount();
+#endif
 	suspend_thaw_processes();
 	usermodehelper_enable();
 	pm_notifier_call_chain(PM_POST_SUSPEND);
 	pm_restore_console();
 }
+
+#ifdef CONFIG_EJ_SUSPEND_FREEZE_ERROR
+/* Action on suspend fail */
+#define FAIL_ACTION_EXCEPTION	0
+#define FAIL_ACTION_RESUME	1
+#define FAIL_ACTION_REBOOT	2
+#define FAIL_ACTION_HALT	3
+#endif
 
 /**
  *	enter_state - Do common work of entering low-power state.
@@ -267,6 +485,9 @@ int enter_state(suspend_state_t state)
 {
 	int error;
 
+#ifdef CONFIG_EJ_SUSPEND_FREEZE_ERROR
+	extern int pm_action_on_suspend_fail;
+#endif
 	if (!valid_state(state))
 		return -ENODEV;
 
@@ -277,8 +498,24 @@ int enter_state(suspend_state_t state)
 	sys_sync();
 	printk("done.\n");
 
+	if (pm_prevent_suspend) {
+		printk(KERN_ERR "PM: suspend is inhibited.\n");
+		while (pm_prevent_suspend) {
+			msleep(1000);
+		}
+	}
+
 	pr_debug("PM: Preparing system for %s sleep\n", pm_states[state]);
+
+#ifdef CONFIG_UNIPAGE
+	ksm_set_run_state(KSM_RUN_STOP);
+#endif
+
+#ifdef CONFIG_SNSC_SSBOOT
+	error = suspend_prepare(state);
+#else
 	error = suspend_prepare();
+#endif
 	if (error)
 		goto Unlock;
 
@@ -293,8 +530,32 @@ int enter_state(suspend_state_t state)
  Finish:
 	pr_debug("PM: Finishing wakeup.\n");
 	suspend_finish();
+	BOOT_TIME_ADD1("PM: resume finished");
  Unlock:
 	mutex_unlock(&pm_mutex);
+
+#ifdef CONFIG_EJ_SUSPEND_FREEZE_ERROR
+	if (error) {
+		printk(KERN_ERR "ERROR:suspending kernel.\n");
+		switch(pm_action_on_suspend_fail) {
+		case FAIL_ACTION_EXCEPTION:
+			BUG();
+			break;
+		case FAIL_ACTION_REBOOT:
+			machine_restart(NULL);
+			/* never return */
+			break;
+		case FAIL_ACTION_HALT:
+			machine_halt();
+			/* never return */
+			break;
+		case FAIL_ACTION_RESUME:
+		default:
+			break;
+		}
+	}
+#endif
+
 	return error;
 }
 

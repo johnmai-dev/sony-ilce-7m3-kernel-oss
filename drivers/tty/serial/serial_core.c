@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  Driver core for serial ports
  *
@@ -111,6 +112,10 @@ static void uart_tasklet_action(unsigned long data)
 {
 	struct uart_state *state = (struct uart_state *)data;
 	tty_wakeup(state->port.tty);
+#ifdef CONFIG_SNSC_VUART
+	if (state->port.tty->buddy)
+		tty_wakeup(state->port.tty->buddy);
+#endif
 }
 
 static inline void
@@ -168,7 +173,12 @@ static int uart_startup(struct tty_struct *tty, struct uart_state *state, int in
 		uart_circ_clear(&state->xmit);
 	}
 
+#ifdef CONFIG_SNSC_VUART
+	if (!snsc_is_vuart_driver(tty->driver))
+		retval = uport->ops->startup(uport);
+#else
 	retval = uport->ops->startup(uport);
+#endif
 	if (retval == 0) {
 		if (uart_console(uport) && uport->cons->cflag) {
 			tty->termios->c_cflag = uport->cons->cflag;
@@ -241,7 +251,12 @@ static void uart_shutdown(struct tty_struct *tty, struct uart_state *state)
 		/*
 		 * Free the IRQ and disable the port.
 		 */
+#ifdef CONFIG_SNSC_VUART
+		if (!snsc_is_vuart_driver(tty->driver))
+			uport->ops->shutdown(uport);
+#else
 		uport->ops->shutdown(uport);
+#endif
 
 		/*
 		 * Ensure that the IRQ handler isn't running on another CPU.
@@ -518,6 +533,40 @@ static int uart_write(struct tty_struct *tty,
 		return 0;
 
 	spin_lock_irqsave(&port->lock, flags);
+
+#ifdef CONFIG_SNSC_VUART
+	if (snsc_is_vuart_driver(tty->driver)) {
+		int vuart_cnt = 0;
+		int avail = 0;
+		int gdb_size = 0;
+		char vuart_header_buf[SNSC_VUART_HEADER_SIZE];
+		char *p_vuart_buf = vuart_header_buf;
+
+		avail = CIRC_SPACE(circ->head, circ->tail, UART_XMIT_SIZE);
+		if (avail <= SNSC_VUART_HEADER_SIZE) {
+			spin_unlock_irqrestore(&port->lock, flags);
+			return 0;
+		}
+		if (avail < count + SNSC_VUART_HEADER_SIZE)
+			gdb_size = avail - SNSC_VUART_HEADER_SIZE;
+		else
+			gdb_size = count;
+		vuart_cnt = snsc_vuart_header_buf(p_vuart_buf, gdb_size);
+
+		while (1) {
+			c = CIRC_SPACE_TO_END(
+				circ->head, circ->tail,	UART_XMIT_SIZE);
+			if (vuart_cnt < c)
+				c = vuart_cnt;
+			if (c <= 0)
+				break;
+			memcpy(circ->buf + circ->head, p_vuart_buf, c);
+			circ->head = (circ->head + c) & (UART_XMIT_SIZE - 1);
+			p_vuart_buf += c;
+			vuart_cnt -= c;
+		}
+	}
+#endif
 	while (1) {
 		c = CIRC_SPACE_TO_END(circ->head, circ->tail, UART_XMIT_SIZE);
 		if (count < c)
@@ -1274,6 +1323,10 @@ static void uart_close(struct tty_struct *tty, struct file *filp)
 		goto done;
 	}
 
+#ifdef CONFIG_SNSC_VUART
+	if (snsc_is_vuart_driver(tty->driver))
+		goto vuart_reuse_skip;
+#endif
 	if ((tty->count == 1) && (port->count != 1)) {
 		/*
 		 * Uh, oh.  tty->count is 1, which means that the tty
@@ -1286,6 +1339,10 @@ static void uart_close(struct tty_struct *tty, struct file *filp)
 		       "port->count is %d\n", port->count);
 		port->count = 1;
 	}
+
+#ifdef CONFIG_SNSC_VUART
+vuart_reuse_skip:
+#endif
 	if (--port->count < 0) {
 		printk(KERN_ERR "uart_close: bad serial port count for %s: %d\n",
 		       tty->name, port->count);
@@ -1337,7 +1394,12 @@ static void uart_close(struct tty_struct *tty, struct file *filp)
 
 	tty_ldisc_flush(tty);
 
+#ifdef CONFIG_SNSC_VUART
+	if (!snsc_is_vuart_driver(tty->driver))
+		tty_port_tty_set(port, NULL);
+#else
 	tty_port_tty_set(port, NULL);
+#endif
 	spin_lock_irqsave(&port->lock, flags);
 	tty->closing = 0;
 
@@ -1449,7 +1511,12 @@ static void uart_hangup(struct tty_struct *tty)
 		port->count = 0;
 		clear_bit(ASYNCB_NORMAL_ACTIVE, &port->flags);
 		spin_unlock_irqrestore(&port->lock, flags);
+#ifdef CONFIG_SNSC_VUART
+		if (!snsc_is_vuart_driver(tty->driver))
+			tty_port_tty_set(port, NULL);
+#else
 		tty_port_tty_set(port, NULL);
+#endif
 		wake_up_interruptible(&port->open_wait);
 		wake_up_interruptible(&port->delta_msr_wait);
 	}
@@ -1552,7 +1619,12 @@ static int uart_open(struct tty_struct *tty, struct file *filp)
 	state->uart_port->state = state;
 	tty->low_latency = (state->uart_port->flags & UPF_LOW_LATENCY) ? 1 : 0;
 	tty->alt_speed = 0;
+#ifdef CONFIG_SNSC_VUART
+	if (!snsc_is_vuart_driver(tty->driver))
+		tty_port_tty_set(port, tty);
+#else
 	tty_port_tty_set(port, tty);
+#endif
 
 	/*
 	 * If the port is in the middle of closing, bail out now.
@@ -1917,6 +1989,8 @@ int uart_suspend_port(struct uart_driver *drv, struct uart_port *uport)
 		mutex_unlock(&port->mutex);
 		return 0;
 	}
+	put_device(tty_dev);
+
 	if (console_suspend_enabled || !uart_console(uport))
 		uport->suspended = 1;
 
@@ -1982,9 +2056,11 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 			disable_irq_wake(uport->irq);
 			uport->irq_wake = 0;
 		}
+		put_device(tty_dev);
 		mutex_unlock(&port->mutex);
 		return 0;
 	}
+	put_device(tty_dev);
 	uport->suspended = 0;
 
 	/*
@@ -2021,7 +2097,14 @@ int uart_resume_port(struct uart_driver *drv, struct uart_port *uport)
 		if (console_suspend_enabled || !uart_console(uport)) {
 			/* Protected by port mutex for now */
 			struct tty_struct *tty = port->tty;
+#ifdef CONFIG_SNSC_VUART
+			if (snsc_is_vuart_driver(tty->driver))
+				ret = 0;
+			else
+				ret = ops->startup(uport);
+#else
 			ret = ops->startup(uport);
+#endif
 			if (ret == 0) {
 				if (tty)
 					uart_change_speed(tty, state, NULL);
@@ -2325,6 +2408,7 @@ void uart_unregister_driver(struct uart_driver *drv)
 	tty_unregister_driver(p);
 	put_tty_driver(p);
 	kfree(drv->state);
+	drv->state = NULL;
 	drv->tty_driver = NULL;
 }
 

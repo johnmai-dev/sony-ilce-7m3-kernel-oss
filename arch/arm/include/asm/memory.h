@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  arch/arm/include/asm/memory.h
  *
@@ -32,9 +33,16 @@
  * TASK_SIZE - the maximum size of a user space task.
  * TASK_UNMAPPED_BASE - the lower boundary of the mmap VM area
  */
+#ifndef PAGE_OFFSET
+#ifndef CONFIG_EJ_SPLIT_PAGETABLE
 #define PAGE_OFFSET		UL(CONFIG_PAGE_OFFSET)
 #define TASK_SIZE		(UL(CONFIG_PAGE_OFFSET) - UL(0x01000000))
+#else
+#define PAGE_OFFSET		(UL(CONFIG_PAGE_OFFSET) + UL(0x01000000))
+#define TASK_SIZE		UL(CONFIG_PAGE_OFFSET)
+#endif
 #define TASK_UNMAPPED_BASE	(UL(CONFIG_PAGE_OFFSET) / 3)
+#endif /* PAGE_OFFSET */
 
 /*
  * The maximum size of a 26-bit user space task.
@@ -45,12 +53,14 @@
  * The module space lives between the addresses given by TASK_SIZE
  * and PAGE_OFFSET - it must be within 32MB of the kernel text.
  */
+#ifndef MODULES_VADDR
 #ifndef CONFIG_THUMB2_KERNEL
 #define MODULES_VADDR		(PAGE_OFFSET - 16*1024*1024)
 #else
 /* smaller range for Thumb-2 symbols relocation (2^24)*/
 #define MODULES_VADDR		(PAGE_OFFSET - 8*1024*1024)
 #endif
+#endif /* !MODULES_VADDR */
 
 #if TASK_SIZE > MODULES_VADDR
 #error Top of user space clashes with start of module space
@@ -59,11 +69,13 @@
 /*
  * The highmem pkmap virtual space shares the end of the module area.
  */
+#ifndef MODULES_END
 #ifdef CONFIG_HIGHMEM
 #define MODULES_END		(PAGE_OFFSET - PMD_SIZE)
 #else
 #define MODULES_END		(PAGE_OFFSET)
 #endif
+#endif /* !MODULES_END */
 
 /*
  * The XIP kernel gets mapped at the bottom of the module vm area.
@@ -75,7 +87,9 @@
 /*
  * Allow 16MB-aligned ioremap pages
  */
+#if !defined(CONFIG_ARCH_EJ)
 #define IOREMAP_MAX_ORDER	24
+#endif /* !CONFIG_ARCH_EJ */
 
 /*
  * Size of DMA-consistent memory region.  Must be multiple of 2M,
@@ -204,18 +218,6 @@ static inline unsigned long __phys_to_virt(unsigned long x)
 #endif
 
 /*
- * The DMA mask corresponding to the maximum bus address allocatable
- * using GFP_DMA.  The default here places no restriction on DMA
- * allocations.  This must be the smallest DMA mask in the system,
- * so a successful GFP_DMA allocation will always satisfy this.
- */
-#ifndef ARM_DMA_ZONE_SIZE
-#define ISA_DMA_THRESHOLD	(0xffffffffULL)
-#else
-#define ISA_DMA_THRESHOLD	(PHYS_OFFSET + ARM_DMA_ZONE_SIZE - 1)
-#endif
-
-/*
  * PFNs are used to describe any physical page; this means
  * PFN 0 == physical address 0.
  *
@@ -286,10 +288,93 @@ static inline __deprecated void *bus_to_virt(unsigned long x)
  *  virt_to_page(k)	convert a _valid_ virtual address to struct page *
  *  virt_addr_valid(k)	indicates whether a virtual address is valid
  */
+#ifndef CONFIG_DISCONTIGMEM
+
 #define ARCH_PFN_OFFSET		PHYS_PFN_OFFSET
 
 #define virt_to_page(kaddr)	pfn_to_page(__pa(kaddr) >> PAGE_SHIFT)
 #define virt_addr_valid(kaddr)	((unsigned long)(kaddr) >= PAGE_OFFSET && (unsigned long)(kaddr) < (unsigned long)high_memory)
+
+#define PHYS_TO_NID(addr)	(0)
+
+#else /* CONFIG_DISCONTIGMEM */
+
+/*
+ * This is more complex.  We have a set of mem_map arrays spread
+ * around in memory.
+ */
+#include <linux/numa.h>
+
+#define arch_pfn_to_nid(pfn)	PFN_TO_NID(pfn)
+#define arch_local_page_offset(pfn, nid) LOCAL_MAP_NR((pfn) << PAGE_SHIFT)
+
+#define virt_to_page(kaddr)					\
+	(ADDR_TO_MAPBASE(kaddr) + LOCAL_MAP_NR(kaddr))
+
+#define virt_addr_valid(kaddr)	(KVADDR_TO_NID(kaddr) < MAX_NUMNODES)
+
+/*
+ * Common discontigmem stuff.
+ *  PHYS_TO_NID is used by the ARM kernel/setup.c
+ */
+#define PHYS_TO_NID(addr)	PFN_TO_NID((addr) >> PAGE_SHIFT)
+
+/*
+ * Given a kaddr, ADDR_TO_MAPBASE finds the owning node of the memory
+ * and returns the mem_map of that node.
+ */
+#define ADDR_TO_MAPBASE(kaddr)	NODE_MEM_MAP(KVADDR_TO_NID(kaddr))
+
+/*
+ * Given a page frame number, find the owning node of the memory
+ * and returns the mem_map of that node.
+ */
+#define PFN_TO_MAPBASE(pfn)	NODE_MEM_MAP(PFN_TO_NID(pfn))
+
+#ifdef NODE_MEM_SIZE_BITS
+#define NODE_MEM_SIZE_MASK	((1 << NODE_MEM_SIZE_BITS) - 1)
+
+/*
+ * Given a kernel address, find the home node of the underlying memory.
+ */
+#define KVADDR_TO_NID(addr) \
+	(((unsigned long)(addr) - PAGE_OFFSET) >> NODE_MEM_SIZE_BITS)
+
+/*
+ * Given a page frame number, convert it to a node id.
+ */
+#define PFN_TO_NID(pfn) \
+	(((pfn) - PHYS_PFN_OFFSET) >> (NODE_MEM_SIZE_BITS - PAGE_SHIFT))
+
+/*
+ * Given a kaddr, LOCAL_MEM_MAP finds the owning node of the memory
+ * and returns the index corresponding to the appropriate page in the
+ * node's mem_map.
+ */
+#define LOCAL_MAP_NR(addr) \
+	(((unsigned long)(addr) & NODE_MEM_SIZE_MASK) >> PAGE_SHIFT)
+
+#endif /* NODE_MEM_SIZE_BITS */
+
+#endif /* !CONFIG_DISCONTIGMEM */
+
+#ifdef CONFIG_ARCH_POPULATES_NODE_MAP
+# ifdef CONFIG_HAVE_ARCH_EARLY_PFN_TO_NID
+#  ifndef __ASSEMBLY__
+extern int early_pfn_to_nid(unsigned long pfn);
+#  endif /* !__ASSEMBLY__ */
+# endif /* CONFIG_HAVE_ARCH_EARLY_PFN_TO_NID */
+#define EARLY_PFN_TO_NID(pfn)	early_pfn_to_nid(pfn)
+#else
+#define EARLY_PFN_TO_NID(pfn)	PFN_TO_NID(pfn)
+#endif /* CONFIG_ARCH_POPULATES_NODE_MAP */
+
+#define EARLY_PHYS_TO_NID(addr) EARLY_PFN_TO_NID((addr) >> PAGE_SHIFT)
+
+#ifdef CONFIG_ARCH_EJ
+extern void parse_memrsv_hook(unsigned long start, unsigned long size,
+			      unsigned int type);
+#endif /* CONFIG_ARCH_EJ */
 
 /*
  * Optional coherency support.  Currently used only by selected

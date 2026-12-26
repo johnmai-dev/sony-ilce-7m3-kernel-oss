@@ -1,7 +1,10 @@
+/* 2009-03-13: File changed by Sony Corporation */
 #ifndef _ASMARM_UCONTEXT_H
 #define _ASMARM_UCONTEXT_H
 
+#ifdef __KERNEL__
 #include <asm/fpstate.h>
+#endif
 
 /*
  * struct sigcontext only has room for the basic registers, but struct

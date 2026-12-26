@@ -1,3 +1,4 @@
+/* 2012-08-23: File changed by Sony Corporation */
 /*
  *  linux/fs/proc/array.c
  *
@@ -354,6 +355,7 @@ int proc_pid_status(struct seq_file *m, struct pid_namespace *ns,
 	task_cpus_allowed(m, task);
 	cpuset_task_status_allowed(m, task);
 	task_context_switch_counts(m, task);
+	seq_printf(m, "Stack size:\t%d\n", calc_stack_size(task->stack));
 	return 0;
 }
 

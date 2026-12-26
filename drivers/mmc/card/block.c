@@ -1,3 +1,4 @@
+/* 2011-09-04: File changed by Sony Corporation */
 /*
  * Block driver for media (i.e., flash cards)
  *
@@ -45,6 +46,10 @@
 #include <asm/uaccess.h>
 
 #include "queue.h"
+
+#ifdef CONFIG_ARCH_EMXX
+#include "../core/mmc_ops.h"
+#endif
 
 MODULE_ALIAS("mmc:block");
 #ifdef MODULE_PARAM_PREFIX
@@ -954,6 +959,9 @@ static int mmc_blk_issue_rq(struct mmc_queue *mq, struct request *req)
 	struct mmc_card *card = md->queue.card;
 
 	mmc_claim_host(card->host);
+#ifdef CONFIG_ARCH_EMXX
+	mmc_select_card(card);
+#endif
 	ret = mmc_blk_part_switch(card, md);
 	if (ret) {
 		ret = 0;
@@ -1169,6 +1177,9 @@ mmc_blk_set_blksize(struct mmc_blk_data *md, struct mmc_card *card)
 	int err;
 
 	mmc_claim_host(card->host);
+#ifdef CONFIG_ARCH_EMXX
+	mmc_select_card(card);
+#endif
 	err = mmc_set_blocklen(card, 512);
 	mmc_release_host(card->host);
 
@@ -1313,7 +1324,7 @@ static void mmc_blk_remove(struct mmc_card *card)
 }
 
 #ifdef CONFIG_PM
-static int mmc_blk_suspend(struct mmc_card *card, pm_message_t state)
+static int mmc_blk_suspend(struct mmc_card *card)
 {
 	struct mmc_blk_data *part_md;
 	struct mmc_blk_data *md = mmc_get_drvdata(card);

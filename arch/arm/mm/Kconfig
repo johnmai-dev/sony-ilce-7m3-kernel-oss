@@ -171,6 +171,7 @@ config CPU_ARM926T
 	select CPU_CP15_MMU
 	select CPU_COPY_V4WB if MMU
 	select CPU_TLB_V4WBI if MMU
+	select SNSC_FORK_DCACHE_ALIAS_WORKAROUND if !CPU_DCACHE_WRITETHROUGH
 	help
 	  This is a variant of the ARM920.  It has slightly different
 	  instruction sequences for cache and TLB operations.  Curiously,
@@ -390,7 +391,7 @@ config CPU_PJ4
 
 # ARMv6
 config CPU_V6
-	bool "Support ARM V6 processor" if ARCH_INTEGRATOR || MACH_REALVIEW_EB || MACH_REALVIEW_PBX
+	bool "Support ARM V6 processor" if ARCH_INTEGRATOR || MACH_REALVIEW_EB || MACH_REALVIEW_PBX || ARCH_NE1
 	select CPU_32v6
 	select CPU_ABRT_EV6
 	select CPU_PABRT_V6
@@ -403,7 +404,7 @@ config CPU_V6
 
 # ARMv6k
 config CPU_V6K
-	bool "Support ARM V6K processor" if ARCH_INTEGRATOR || MACH_REALVIEW_EB || MACH_REALVIEW_PBX
+	bool "Support ARM V6K processor" if ARCH_INTEGRATOR || MACH_REALVIEW_EB || MACH_REALVIEW_PBX || MACH_NE1TB
 	select CPU_32v6
 	select CPU_32v6K
 	select CPU_ABRT_EV6
@@ -621,6 +622,11 @@ config CPU_USE_DOMAINS
 	  This option enables or disables the use of domain switching
 	  via the set_fs() function.
 
+config EJ_USE_DOMAINS
+	bool "Use domain access control"
+	depends on EJ && !CPU_USE_DOMAINS
+	default y
+
 #
 # CPU supports 36-bit I/O
 #
@@ -746,6 +752,20 @@ config CPU_DCACHE_WRITETHROUGH
 	  Say Y here to use the data cache in writethrough mode. Unless you
 	  specifically require this or are unsure, say N.
 
+config CPU_DCACHE_PREFETCH
+	bool "Enable D-cache data prefetching"
+	depends on CPU_V7
+	help
+	  Say Y here if you activate an automatic prefetcher implemented
+	  in the Cortex-A9 data cache, that can monitor and prefetch
+	  two independent data stream.
+
+	  Note that when the software issues a PLD instruction the PLD
+	  prefetch unit always takes precedence over requests from the
+	  data prefetch mechanism.  Prefetched lines in the speculative
+	  prefetcher can be dropped before they are allocated.  PLD
+	  instruction are always executed and never dropped.
+
 config CPU_CACHE_ROUND_ROBIN
 	bool "Round robin I and D cache replacement algorithm"
 	depends on (CPU_ARM926T || CPU_ARM946E || CPU_ARM1020) && (!CPU_ICACHE_DISABLE || !CPU_DCACHE_DISABLE)
@@ -758,6 +778,16 @@ config CPU_BPREDICT_DISABLE
 	depends on CPU_ARM1020 || CPU_V6 || CPU_V6K || CPU_MOHAWK || CPU_XSC3 || CPU_V7 || CPU_FA526
 	help
 	  Say Y here to disable branch prediction.  If unsure, say N.
+
+config CPU_CORTEXA8_L2_CACHE_FORCE_ENABLE
+	bool "Enable Cortex-A8 L2 cache"
+	depends on ARCH_OMAP3
+	help
+	  This option enables Cortex-A8 L2 cache, e.g. sets L2EN bit
+	  in Auxiliary Control Register, even if boot loader doesn't
+	  enable it. Essentially, enabling L2 cache is boot loader's
+	  responsibility. But some boot loader, for example, u-boot
+	  included in OMAP35x EVM Linux PSP, doesn't enable it.
 
 config TLS_REG_EMUL
 	bool
@@ -792,6 +822,45 @@ config DMA_CACHE_RWFO
 	  in hardware, other workarounds are needed (e.g. cache
 	  maintenance broadcasting in software via FIQ).
 
+config EJ_SIMPLE_ASID
+	bool "Enable simple asid allocation policy"
+	depends on CPU_HAS_ASID
+	depends on EJ
+	default n
+
+config EJ_MAX_CONCURRENT_255
+	bool "limit max processes running concurrent to be 255"
+	depends on EJ_SIMPLE_ASID
+	default y
+
+config EJ_SPLIT_PAGETABLE
+	bool "split page table"
+	default n
+	depends on CPU_V6 || CPU_V7
+	depends on EJ
+	help
+	  Utilzing featuure of CPUs V6 or later to share
+	  kernel-space page table of all processes
+	  It would save you some ram and gain some performances.
+
+config EJ_SPLIT_SHIFT
+	int
+	range 1 7
+	default 7 if VMSPLIT_32M
+	default 6 if VMSPLIT_64M
+	default 5 if VMSPLIT_128M
+	default 4 if VMSPLIT_256M
+	default 3 if VMSPLIT_512M
+	default 2 if VMSPLIT_1G
+	default 1
+	depends on EJ_SPLIT_PAGETABLE
+	help
+	  PAGE_OFFSET caculated as below
+	    1 -> 0x8000_0000
+	    2 -> 0x4000_0000
+	    3 -> 0x2000_0000
+          This value is determined by VM_SPLIT_*.
+
 config OUTER_CACHE
 	bool
 
@@ -800,6 +869,13 @@ config OUTER_CACHE_SYNC
 	help
 	  The outer cache has a outer_cache_fns.sync function pointer
 	  that can be used to drain the write buffer of the outer cache.
+
+config EXCLUSIVE_CACHE
+	bool "Exclusive Cache"
+	depends on CACHE_PL310 && CPU_V7
+	default n
+	help
+	  Say Y here to use cache in exclusive mode.
 
 config CACHE_FEROCEON_L2
 	bool "Enable the Feroceon L2 cache controller"
@@ -818,15 +894,46 @@ config CACHE_FEROCEON_L2_WRITETHROUGH
 
 config CACHE_L2X0
 	bool "Enable the L2x0 outer cache controller"
-	depends on REALVIEW_EB_ARM11MP || MACH_REALVIEW_PB11MP || MACH_REALVIEW_PB1176 || \
-		   REALVIEW_EB_A9MP || SOC_IMX35 || SOC_IMX31 || MACH_REALVIEW_PBX || \
-		   ARCH_NOMADIK || ARCH_OMAP4 || ARCH_EXYNOS4 || ARCH_TEGRA || \
-		   ARCH_U8500 || ARCH_VEXPRESS_CA9X4 || ARCH_SHMOBILE
+	depends on CPU_V6 || CPU_V7
 	default y
 	select OUTER_CACHE
 	select OUTER_CACHE_SYNC
 	help
 	  This option enables the L2x0 PrimeCell.
+
+config CACHE_L2X0_LOCK_LENGTH
+	int "L2x0 cache flush IRQ disable stride"
+	depends on CACHE_L2X0
+	range 32 4096
+	default 4096
+	help
+	  A lock is held with IRQs disabled while performing L2 cache
+	  invalidate, clean, and flush.  The lock is released and IRQs
+	  temporarilly enabled after processing each block of size
+	  CONFIG_CACHE_L2X0_LOCK_LENGTH bytes.  A smaller value may result
+	  in smaller maximum IRQs disabled latency, but increased locking
+	  overhead.  The value of this option is reported by and can modified
+	  by the sysfs file /sys/kernel/l2x0/cache_lock_length.  The sysfs
+	  interface restricts values to multiples of cache line size, up
+	  to 4096.  The config option allows any value in the range 32..4096,
+	  but recommended values are multiples of cache line size.
+
+config CACHE_L2X0_SPLIT_CACHE_SYNC
+	bool "L2x0 split cache sync"
+	depends on CACHE_L2X0
+	default n
+	help
+	  A lock is held with IRQs disabled while performing L2 cache
+	  invalidate, clean, flush and sync. L2 cache sync make empty
+	  buffers, if it takes a long time, it cause large IRQs
+	  disabled period. If you enable this configuration, cache
+	  sync multiple issues for each CACHE_LOCK_LENGTH. It hopes to
+	  rest of buffers is small when it issues cache sync.
+
+config CACHE_L2X0_FLOOD_CONTROL
+	bool "L2X0 flood control"
+	depends on CACHE_L2X0
+	default y if ARCH_EJ
 
 config CACHE_PL310
 	bool
@@ -844,6 +951,13 @@ config CACHE_TAUROS2
 	help
 	  This option enables the Tauros2 L2 cache controller (as
 	  found on PJ1/PJ4).
+
+config L2_CACHE_UNALIGN_INV_BACKTRACE
+	bool "L210/220 cache unalign invalidate backtrace"
+	depends on CACHE_L2X0 || CPU_CACHE_L210
+	default n
+	help
+		Enable the L2 cache unalign invalidate backtrace.
 
 config CACHE_XSC3L2
 	bool "Enable the L2 cache on XScale3"
@@ -889,3 +1003,40 @@ config ARCH_HAS_BARRIERS
 	help
 	  This option allows the use of custom mandatory barriers
 	  included via the mach/barriers.h file.
+
+config HOLES_IN_ZONE
+	bool
+	default y if MACH_KZMA9
+	help
+	  If there can be holes in the memory.
+
+config ARM_MEMORY_INNERCACHED
+	bool
+	depends on CPU_V7
+	help
+	  This option allows the use of MT_MEMORY_INNERCACHED, Inner
+	  cacheable/Outer non-cacheable attribute. For ARMv7, Inner
+	  cache attribute is always Write-Back/WriteAllocate (SMP) or
+	  Write-Back/Non-WriteAllocate (UP) regardless "cachepolicy"
+	  option.
+
+config SNSC_USE_MEMMAP_AS_MEMRSV
+	bool "Use memmap= instead of memrsv= to specify reserved area"
+	default n
+	depends on ARM
+	depends on SNSC_MEMORY_RESERVE_SUPPORT
+	help
+	  Use memmap= instead of memrsv= to specify reserved area
+
+config EJ_PREPARE_SECONDARY_PGDIR_INSTEAD_OF_INIT_MM
+	bool "Prepare secondary_pg_dir instead of init_mm.pgd"
+	depends on ARCH_EJ && EJ_SPLIT_PAGETABLE
+	default y
+
+config EJ_USE_SUPERSECTION
+	bool "Use supersection"
+	default y if ARCH_EJ
+
+config EJ_IOREMAP_NORMAL
+	bool "Allow ioremap normal memory"
+	default n

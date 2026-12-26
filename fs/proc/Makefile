@@ -19,6 +19,7 @@ proc-y	+= meminfo.o
 proc-y	+= stat.o
 proc-y	+= uptime.o
 proc-y	+= version.o
+proc-$(CONFIG_SNSC_PROC_DEEPSTACK_TEST)	+= deepstack.o
 proc-y	+= softirqs.o
 proc-y	+= namespaces.o
 proc-$(CONFIG_PROC_SYSCTL)	+= proc_sysctl.o
@@ -28,3 +29,9 @@ proc-$(CONFIG_PROC_VMCORE)	+= vmcore.o
 proc-$(CONFIG_PROC_DEVICETREE)	+= proc_devtree.o
 proc-$(CONFIG_PRINTK)	+= kmsg.o
 proc-$(CONFIG_PROC_PAGE_MONITOR)	+= page.o
+proc-$(CONFIG_SNSC_PAGES_ACCOUNTING)	+= pageacct.o
+
+proc-$(CONFIG_SNSC_DEBUG_STACK_USAGE)	+= snsc_kstack.o
+proc-$(CONFIG_SNSC_THREAD_RSS)		+= thread_rss.o
+proc-$(CONFIG_SNSC)		+= snsc_nlver.o
+proc-$(CONFIG_SNSC_USE_NODE_ORDER) += nodeorder.o

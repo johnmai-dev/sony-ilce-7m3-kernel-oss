@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/mm/swapfile.c
  *
@@ -31,12 +32,17 @@
 #include <linux/syscalls.h>
 #include <linux/memcontrol.h>
 #include <linux/poll.h>
+#include <linux/ssboot.h>
+#include <trace/swap.h>
 #include <linux/oom.h>
 
 #include <asm/pgtable.h>
 #include <asm/tlbflush.h>
 #include <linux/swapops.h>
 #include <linux/page_cgroup.h>
+
+DEFINE_TRACE(swap_file_open);
+DEFINE_TRACE(swap_file_close);
 
 static bool swap_count_continued(struct swap_info_struct *, pgoff_t,
 				 unsigned char);
@@ -1651,6 +1657,7 @@ SYSCALL_DEFINE1(swapoff, const char __user *, specialfile)
 	swap_map = p->swap_map;
 	p->swap_map = NULL;
 	p->flags = 0;
+	trace_swap_file_close(swap_file);
 	spin_unlock(&swap_lock);
 	mutex_unlock(&swapon_mutex);
 	vfree(swap_map);
@@ -2130,6 +2137,7 @@ SYSCALL_DEFINE2(swapon, const char __user *, specialfile, int, swap_flags)
 		(p->flags & SWP_SOLIDSTATE) ? "SS" : "",
 		(p->flags & SWP_DISCARDABLE) ? "D" : "");
 
+	trace_swap_file_open(swap_file, name);
 	mutex_unlock(&swapon_mutex);
 	atomic_inc(&proc_poll_event);
 	wake_up_interruptible(&proc_poll_wait);
@@ -2177,6 +2185,16 @@ void si_swapinfo(struct sysinfo *val)
 	spin_lock(&swap_lock);
 	for (type = 0; type < nr_swapfiles; type++) {
 		struct swap_info_struct *si = swap_info[type];
+
+		/*
+		 * The device met SWP_USED && !SWP_WRITEOK is treated
+		 * as under swapoff-ing. But the device made read-only
+		 * by swap_set_ro() also met the same condition, but
+		 * not under swapoff-ing. So we introduced
+		 * SWP_READONLY to distinguish the read-only device.
+		 */
+		if (si->flags & SWP_READONLY)
+			continue;
 
 		if ((si->flags & SWP_USED) && !(si->flags & SWP_WRITEOK))
 			nr_to_be_unused += si->inuse_pages;
@@ -2283,6 +2301,13 @@ int swap_duplicate(swp_entry_t entry)
 	return err;
 }
 
+struct swap_info_struct *
+get_swap_info_struct(unsigned type)
+{
+	return swap_info[type];
+}
+EXPORT_SYMBOL_GPL(get_swap_info_struct);
+
 /*
  * @entry: swap entry for which we allocate swap cache.
  *
@@ -2308,7 +2333,9 @@ int valid_swaphandles(swp_entry_t entry, unsigned long *offset)
 	pgoff_t base, end;
 	int nr_pages = 0;
 
-	if (!our_page_cluster)	/* no readahead */
+	/* no readahead */
+	if (!our_page_cluster || ssboot_optimizer_is_profiling() ||
+		ssboot_is_rewriting())
 		return 0;
 
 	si = swap_info[swp_type(entry)];
@@ -2562,4 +2589,78 @@ static void free_swap_count_continuations(struct swap_info_struct *si)
 			}
 		}
 	}
+}
+
+void ltt_dump_swap_files(void *call_data)
+{
+	int type;
+	struct swap_info_struct *p = NULL;
+
+	mutex_lock(&swapon_mutex);
+	for (type = swap_list.head; type >= 0; type = swap_info[type]->next) {
+		p = swap_info[type];
+		if (!(p->flags & SWP_WRITEOK))
+			continue;
+		__trace_mark(0, swap_state, statedump_swap_files, call_data,
+			"filp %p vfsmount %p dname %s",
+			p->swap_file, p->swap_file->f_vfsmnt,
+			p->swap_file->f_dentry->d_name.name);
+	}
+	mutex_unlock(&swapon_mutex);
+}
+EXPORT_SYMBOL_GPL(ltt_dump_swap_files);
+
+int swap_set_ro(const char *specialfile, int ro)
+{
+	int type, err = 0;
+	char *path, *pathbuf = NULL;
+	struct swap_info_struct *si = NULL;
+
+	/* allocate path buffer */
+	pathbuf = kmalloc(PATH_MAX, GFP_KERNEL);
+	if (!pathbuf)
+		return -ENOMEM;
+
+	mutex_lock(&swapon_mutex);
+	spin_lock(&swap_lock);
+
+	/* find swapfile */
+	for (type = swap_list.head; type >= 0; type = swap_info[type]->next) {
+		path = d_path(&swap_info[type]->swap_file->f_path,
+			      pathbuf, PATH_MAX);
+		if (IS_ERR(path))
+			continue;
+		if (!strcmp(specialfile, path)) {
+			si = swap_info[type];
+			break;
+		}
+	}
+	if (!si) {
+		/* not found */
+		err = -EINVAL;
+	}
+
+	/* set or clear SWP_WRITEOK */
+	if (si) {
+		if (ro) {
+			si->flags &= ~SWP_WRITEOK;
+			si->flags |=  SWP_READONLY;
+		} else {
+			si->flags |=  SWP_WRITEOK;
+			si->flags &= ~SWP_READONLY;
+		}
+	}
+
+	spin_unlock(&swap_lock);
+
+	/* do fsync when changed to read-only */
+	if (si && ro)
+		err = vfs_fsync(si->swap_file, 0);
+
+	mutex_unlock(&swapon_mutex);
+
+	/* free path buffer */
+	kfree(pathbuf);
+
+	return err;
 }

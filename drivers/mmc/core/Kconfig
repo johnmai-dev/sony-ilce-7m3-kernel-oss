@@ -27,3 +27,11 @@ config MMC_CLKGATE
 	  support handling this in order for it to be of any use.
 
 	  If unsure, say N.
+
+config SNSC_MMC_CORE_MEMORY_LEAK_FIX
+	bool "Fix memory leak in MMC core"
+	depends on SNSC
+	default y
+	help
+	  This configuration enables code that fixes a memory leak in
+	  MMC core

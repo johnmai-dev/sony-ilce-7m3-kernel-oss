@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * We need constants.h for:
  *  VMA_VM_MM
@@ -30,8 +31,31 @@
  * act_mm - get current->active_mm
  */
 	.macro	act_mm, rd
-	bic	\rd, sp, #8128
-	bic	\rd, \rd, #63
+#ifndef CONFIG_SNSC_MULTI_STACK_SIZES
+	mov	\rd, sp, lsr #STACK_SHIFT
+	mov	\rd, \rd, lsl #STACK_SHIFT
+#else
+	ldr	\rd, =alt_stack_pool_start
+	ldr	\rd, [\rd]
+	cmp	sp, \rd
+	blo	1001f
+	ldr	\rd, =alt_stack_pool_end
+	ldr	\rd, [\rd]
+	cmp	sp, \rd
+	bhs	1001f
+	mov	\rd, sp, lsr #ALT_STACK_SHIFT
+	mov	\rd, \rd, lsl #ALT_STACK_SHIFT
+	b	1002f
+1001:
+	mov	\rd, sp, lsr #STACK_SHIFT
+	mov	\rd, \rd, lsl #STACK_SHIFT
+1002:
+#endif
+
+#ifdef CONFIG_SNSC_DEBUG_STACK_LIMIT
+	add	\rd, #DEF_STACK_SIZE
+	sub	\rd, #(DEF_STACK_SIZE - TU_THREAD_INFO)
+#endif
 	ldr	\rd, [\rd, #TI_TASK]
 	ldr	\rd, [\rd, #TSK_ACTIVE_MM]
 	.endm
@@ -254,3 +278,105 @@
 	mcr	p15, 0, r0, c7, c10, 1		@ clean L1 D line
 	mcr	p15, 0, ip, c7, c10, 4		@ data write barrier
 	.endm
+
+#ifdef CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP
+/*
+ *	dma_dcache_all_sync
+ *
+ *	Synchronize with other cpus
+ *
+ *	This synchronization ensures that all cpus do not disturb
+ *	D-cache during cache operation. So the flag must be placed on
+ *	non-cacheable region. Because we can not use ldrex/strex for
+ *	non-cacheable region, we implement simple spin lock without
+ *	read-modify-write.
+ *
+ *	- cpu  - current cpu
+ *	- flag - flag to wait for other cpus
+ * 	- tmp  - temporary register
+ */
+	.macro	dma_dcache_all_sync, cpu, flag, tmp
+	dsb					@ ensure memory ops to be completed
+	mov	\tmp, #0
+	strb	\tmp, [\flag, \cpu]		@ clear flag for current cpu
+	dsb
+	sev					@ wake up waiting cpus
+1:
+	ldr	\tmp, [\flag]
+	teq	\tmp, #0			@ check whether flag is cleared
+	wfene					@ sleep until other cpu clears flag
+	bne	1b				@ and check it again
+	dmb					@ ensure in-order memory access
+	.endm
+#endif /* CONFIG_SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP */
+
+.macro define_processor_functions name:req, dabort:req, pabort:req, nommu=0, suspend=0
+	.type	\name\()_processor_functions, #object
+	.align 2
+ENTRY(\name\()_processor_functions)
+	.word	\dabort
+	.word	\pabort
+	.word	cpu_\name\()_proc_init
+	.word	cpu_\name\()_proc_fin
+	.word	cpu_\name\()_reset
+	.word	cpu_\name\()_do_idle
+	.word	cpu_\name\()_dcache_clean_area
+	.word	cpu_\name\()_switch_mm
+
+	.if \nommu
+	.word	0
+	.else
+	.word	cpu_\name\()_set_pte_ext
+	.endif
+
+	.if \suspend
+	.word	cpu_\name\()_suspend_size
+#ifdef CONFIG_PM_SLEEP
+	.word	cpu_\name\()_do_suspend
+	.word	cpu_\name\()_do_resume
+#else
+	.word	0
+	.word	0
+#endif
+	.else
+	.word	0
+	.word	0
+	.word	0
+	.endif
+
+	.size	\name\()_processor_functions, . - \name\()_processor_functions
+.endm
+
+.macro define_cache_functions name:req
+	.align 2
+	.type	\name\()_cache_fns, #object
+ENTRY(\name\()_cache_fns)
+	.long	\name\()_flush_icache_all
+	.long	\name\()_flush_kern_cache_all
+	.long	\name\()_flush_user_cache_all
+	.long	\name\()_flush_user_cache_range
+	.long	\name\()_coherent_kern_range
+	.long	\name\()_coherent_user_range
+	.long	\name\()_flush_kern_dcache_area
+	.long	\name\()_dma_map_area
+	.long	\name\()_dma_unmap_area
+	.long	\name\()_dma_flush_range
+#ifdef CONFIG_PAGECACHE_PREALLOC
+	.long	\name\()_flush_kern_dcache_all
+#endif
+	.size	\name\()_cache_fns, . - \name\()_cache_fns
+.endm
+
+.macro define_tlb_functions name:req, flags_up:req, flags_smp
+	.type	\name\()_tlb_fns, #object
+ENTRY(\name\()_tlb_fns)
+	.long	\name\()_flush_user_tlb_range
+	.long	\name\()_flush_kern_tlb_range
+	.ifnb \flags_smp
+		ALT_SMP(.long	\flags_smp )
+		ALT_UP(.long	\flags_up )
+	.else
+		.long	\flags_up
+	.endif
+	.size	\name\()_tlb_fns, . - \name\()_tlb_fns
+.endm

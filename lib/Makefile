@@ -38,6 +38,9 @@ obj-$(CONFIG_CHECK_SIGNATURE) += check_signature.o
 obj-$(CONFIG_DEBUG_LOCKING_API_SELFTESTS) += locking-selftest.o
 obj-$(CONFIG_DEBUG_SPINLOCK) += spinlock_debug.o
 lib-$(CONFIG_RWSEM_GENERIC_SPINLOCK) += rwsem-spinlock.o
+ifeq ($(CONFIG_EJ_COMPAT_RW_SEMAPHORE),y)
+lib-$(CONFIG_RWSEM_GENERIC_SPINLOCK) += rwsem-spinlock.o rwsem_compat.o
+endif
 lib-$(CONFIG_RWSEM_XCHGADD_ALGORITHM) += rwsem.o
 
 CFLAGS_hweight.o = $(subst $(quote),,$(CONFIG_ARCH_HWEIGHT_CFLAGS))
@@ -69,6 +72,8 @@ obj-$(CONFIG_REED_SOLOMON) += reed_solomon/
 obj-$(CONFIG_BCH) += bch.o
 obj-$(CONFIG_LZO_COMPRESS) += lzo/
 obj-$(CONFIG_LZO_DECOMPRESS) += lzo/
+obj-$(CONFIG_LZ77_INFLATE) += lz77/
+obj-$(CONFIG_LZ77_DEFLATE) += lz77/
 obj-$(CONFIG_XZ_DEC) += xz/
 obj-$(CONFIG_RAID6_PQ) += raid6/
 
@@ -115,10 +120,24 @@ obj-$(CONFIG_CPU_RMAP) += cpu_rmap.o
 hostprogs-y	:= gen_crc32table
 clean-files	:= crc32table.h
 
+ifeq ($(CONFIG_CRC32_TABLES),y)
 $(obj)/crc32.o: $(obj)/crc32table.h
+endif
 
 quiet_cmd_crc32 = GEN     $@
       cmd_crc32 = $< > $@
 
 $(obj)/crc32table.h: $(obj)/gen_crc32table
 	$(call cmd,crc32)
+
+# SNSC profiling support
+obj-$(CONFIG_SNSC_BOOT_TIME) += snsc_boot_time.o
+obj-$(CONFIG_SNSC_DEBUG_PROFILE) += profile.o
+obj-$(CONFIG_SNSC_DEBUG_PROFILE_HEAP) += heap_profile.o
+obj-$(CONFIG_SNSC_PGSCAN) += pgscan.o
+
+# kinspect support
+obj-$(CONFIG_SNSC_KINSPECT) += snsc_kinspect.o
+obj-$(CONFIG_SNSC_KINSPECT_KBOOTCHART) += snsc_kbootchart.o
+obj-$(CONFIG_SNSC_KINSPECT_MEMINFO) += snsc_meminfo.o
+obj-$(CONFIG_SNSC_KINSPECT_USERLAND_COLLECTOR_MODULE) += snsc_kinspect_udc.o

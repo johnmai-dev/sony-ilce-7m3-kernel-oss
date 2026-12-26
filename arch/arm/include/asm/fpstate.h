@@ -24,11 +24,11 @@
  */
 
 struct vfp_hard_struct {
-#ifdef CONFIG_VFPv3
+#if defined(CONFIG_VFPv3) && !defined(CONFIG_VFPD16)
 	__u64 fpregs[32];
 #else
 	__u64 fpregs[16];
-#endif
+#endif /* CONFIG_VFPv3 && !CONFIG_VFPD16 */
 #if __LINUX_ARM_ARCH__ < 6
 	__u32 fpmx_state;
 #endif

@@ -1,3 +1,4 @@
+/* 2011-09-04: File changed by Sony Corporation */
 /*
  * include/linux/serial_reg.h
  *
@@ -361,6 +362,30 @@
 #define UART_OMAP_MDR1_FIR_MODE		0x05	/* FIR mode */
 #define UART_OMAP_MDR1_CIR_MODE		0x06	/* CIR mode */
 #define UART_OMAP_MDR1_DISABLE		0x07	/* Disable (default state) */
+
+#ifdef CONFIG_ARCH_EMXX
+#undef UART_IER
+#undef UART_IIR
+#undef UART_FCR
+#undef UART_LCR
+#undef UART_MCR
+#undef UART_LSR
+#undef UART_MSR
+#undef UART_SCR
+#undef UART_DLL
+#undef UART_DLM
+
+#define UART_IER        (1)
+#define UART_IIR        (2)
+#define UART_FCR        (3)
+#define UART_LCR        (4)
+#define UART_MCR        (5)
+#define UART_LSR        (6)
+#define UART_MSR        (7)
+#define UART_SCR        (8)
+#define UART_DLL        (9)
+#define UART_DLM        (10)
+#endif
 
 #endif /* _LINUX_SERIAL_REG_H */
 

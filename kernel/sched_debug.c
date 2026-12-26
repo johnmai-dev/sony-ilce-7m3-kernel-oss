@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * kernel/time/sched_debug.c
  *
@@ -174,9 +175,10 @@ void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq)
 #else
 	SEQ_printf(m, "\ncfs_rq[%d]:\n", cpu);
 #endif
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	SEQ_printf(m, "  .%-30s: %Ld.%06ld\n", "exec_clock",
 			SPLIT_NS(cfs_rq->exec_clock));
-
+#endif
 	raw_spin_lock_irqsave(&rq->lock, flags);
 	if (cfs_rq->rb_leftmost)
 		MIN_vruntime = (__pick_first_entity(cfs_rq))->vruntime;
@@ -201,7 +203,9 @@ void print_cfs_rq(struct seq_file *m, int cpu, struct cfs_rq *cfs_rq)
 	SEQ_printf(m, "  .%-30s: %d\n", "nr_spread_over",
 			cfs_rq->nr_spread_over);
 	SEQ_printf(m, "  .%-30s: %ld\n", "nr_running", cfs_rq->nr_running);
+#ifndef CONFIG_EJ_SS_REFINE_CPU_LOAD_CALC
 	SEQ_printf(m, "  .%-30s: %ld\n", "load", cfs_rq->load.weight);
+#endif
 #ifdef CONFIG_FAIR_GROUP_SCHED
 #ifdef CONFIG_SMP
 	SEQ_printf(m, "  .%-30s: %Ld.%06ld\n", "load_avg",
@@ -235,6 +239,11 @@ void print_rt_rq(struct seq_file *m, int cpu, struct rt_rq *rt_rq)
 	P(rt_throttled);
 	PN(rt_time);
 	PN(rt_runtime);
+#ifndef CONFIG_EJ_SS_REDUCE_MIGRATION_FREQ
+#ifdef CONFIG_SMP
+	P(rt_nr_migratory);
+#endif
+#endif
 
 #undef PN
 #undef P
@@ -263,6 +272,12 @@ static void print_cpu(struct seq_file *m, int cpu)
 #define PN(x) \
 	SEQ_printf(m, "  .%-30s: %Ld.%06ld\n", #x, SPLIT_NS(rq->x))
 
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP_DEBUG
+	P(task_rq_lock);
+	P(task_rq_lock_wait);
+	P(task_rq_lock_giveup);
+	P(task_rq_lock_giveup_extended);
+#endif
 	P(nr_running);
 	SEQ_printf(m, "  .%-30s: %lu\n", "load",
 		   rq->load.weight);
@@ -383,11 +398,53 @@ static int sched_debug_open(struct inode *inode, struct file *filp)
 	return single_open(filp, sched_debug_show, NULL);
 }
 
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP_DEBUG
+static void sched_debug_reset(void)
+{
+	int cpu;
+	struct rq *rq;
+
+	/*
+	 * Be very cautious about adding any fields to this function.
+	 * Do not mess with any field that the scheduler uses.
+	 * Only reset a few statistics fields that are not used by the
+	 * scheduler for any other purpose.
+	 */
+
+	for_each_online_cpu(cpu) {
+		rq = &per_cpu(runqueues, cpu);
+
+		rq->task_rq_lock                 = 0;
+		rq->task_rq_lock_wait            = 0;
+		rq->task_rq_lock_giveup          = 0;
+		rq->task_rq_lock_giveup_extended = 0;
+	}
+}
+
+static ssize_t sched_debug_write(struct file *file, const char __user *buf,
+				size_t count, loff_t *ppos)
+{
+	char c;
+
+	if (count) {
+		if (get_user(c, buf))
+			return -EFAULT;
+		if (c == '0') {
+			sched_debug_reset();
+		}
+	}
+	return count;
+}
+#endif
+
 static const struct file_operations sched_debug_fops = {
 	.open		= sched_debug_open,
 	.read		= seq_read,
 	.llseek		= seq_lseek,
 	.release	= single_release,
+#ifdef CONFIG_SNSC_TIMER_SOFTIRQ_RQ_LOCK_GIVEUP_DEBUG
+	.write		= sched_debug_write,
+#endif
 };
 
 static int __init init_sched_debug_procfs(void)
@@ -484,6 +541,10 @@ void proc_sched_show_task(struct task_struct *p, struct seq_file *m)
 	P(se.load.weight);
 	P(policy);
 	P(prio);
+#ifdef CONFIG_PREEMPT_RT_FULL
+	P(migrate_disable);
+#endif
+	P(rt.nr_cpus_allowed);
 #undef PN
 #undef __PN
 #undef P

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/arch/arm/kernel/entry-common.S
  *
@@ -25,11 +26,16 @@
 ret_fast_syscall:
  UNWIND(.fnstart	)
  UNWIND(.cantunwind	)
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+	str	r0, [sp, #S_R0]			@ save a syscall return value
+	bl	mm_ret_to_user
+	ldr	r0, [sp, #S_R0]			@ restore it
+#endif
 	disable_irq				@ disable interrupts
 	ldr	r1, [tsk, #TI_FLAGS]
 	tst	r1, #_TIF_WORK_MASK
 	bne	fast_work_pending
-#if defined(CONFIG_IRQSOFF_TRACER)
+#if defined(CONFIG_IRQSOFF_TRACER) || defined(CONFIG_SNSC_LITE_IRQSOFF)
 	asm_trace_hardirqs_on
 #endif
 
@@ -43,6 +49,8 @@ ret_fast_syscall:
  * Ok, we need to do extra processing, enter the slow path.
  */
 fast_work_pending:
+	tst	r1, #_TIF_KERNEL_TRACE		@ flag can be set asynchronously
+	bne	__sys_trace_return
 	str	r0, [sp, #S_R0+S_OFF]!		@ returned r0
 work_pending:
 	tst	r1, #_TIF_NEED_RESCHED
@@ -57,23 +65,34 @@ work_pending:
 	b	ret_slow_syscall		@ Check work again
 
 work_resched:
+#ifdef CONFIG_EJ_IRQ_ENABLE_SCHED_RET_TO_USER
+	bl	schedule_ret_to_user
+#else
 	bl	schedule
+#endif
 /*
  * "slow" syscall return path.  "why" tells us if this was a real syscall.
  */
 ENTRY(ret_to_user)
 ret_slow_syscall:
+#ifdef CONFIG_SNSC_ARM_REDUCE_ICACHE_INVALIDATION
+	bl	mm_ret_to_user
+#endif
 	disable_irq				@ disable interrupts
 ENTRY(ret_to_user_from_irq)
 	ldr	r1, [tsk, #TI_FLAGS]
 	tst	r1, #_TIF_WORK_MASK
 	bne	work_pending
 no_work_pending:
-#if defined(CONFIG_IRQSOFF_TRACER)
+#if defined(CONFIG_IRQSOFF_TRACER) || defined(CONFIG_SNSC_LITE_IRQSOFF)
 	asm_trace_hardirqs_on
 #endif
 	/* perform architecture specific actions before user return */
 	arch_ret_to_user r1, lr
+
+#ifdef CONFIG_ARM_ERRATUM_451034
+	dmb
+#endif
 
 	restore_user_regs fast = 0, offset = 0
 ENDPROC(ret_to_user_from_irq)
@@ -85,10 +104,15 @@ ENDPROC(ret_to_user)
 ENTRY(ret_from_fork)
 	bl	schedule_tail
 	get_thread_info tsk
+#ifdef CONFIG_KMC_NO_USER_PATCH
+	bl	__kmc_mlock
+#endif
 	ldr	r1, [tsk, #TI_FLAGS]		@ check for syscall tracing
 	mov	why, #1
-	tst	r1, #_TIF_SYSCALL_TRACE		@ are we tracing syscalls?
-	beq	ret_slow_syscall
+	tst r1, #_TIF_SYSCALL_T_OR_A    @ are we tracing syscalls?
+	beq	ret_slow_syscall		@ are we tracing syscalls?
+	tst r1, #_TIF_KERNEL_TRACE
+	beq     ret_slow_syscall
 	mov	r1, sp
 	mov	r0, #1				@ trace exit [IP = 1]
 	bl	syscall_trace
@@ -344,6 +368,13 @@ ENDPROC(ftrace_stub)
 ENTRY(vector_swi)
 	sub	sp, sp, #S_FRAME_SIZE
 	stmia	sp, {r0 - r12}			@ Calling r0 - r12
+#if __LINUX_ARM_ARCH__ >= 6
+#ifdef CONFIG_CPU_32v6K
+	clrex                                   @ clear the exclusive monitor
+#else
+	strex   r8, r0, [sp]                    @ clear the exclusive monitor
+#endif
+#endif
  ARM(	add	r8, sp, #S_PC		)
  ARM(	stmdb	r8, {sp, lr}^		)	@ Calling sp, lr
  THUMB(	mov	r8, sp			)
@@ -443,8 +474,10 @@ ENTRY(vector_swi)
 1:
 #endif
 
-	tst	r10, #_TIF_SYSCALL_TRACE		@ are we tracing syscalls?
-	bne	__sys_trace
+	tst r10, #_TIF_SYSCALL_T_OR_A   @ are we tracing syscalls?
+	bne	__sys_trace			@ are we tracing syscalls?
+	tst r10, #_TIF_KERNEL_TRACE
+	bne     __sys_trace                     @ are we tracing syscalls?
 
 	cmp	scno, #NR_syscalls		@ check upper syscall limit
 	adr	lr, BSYM(ret_fast_syscall)	@ return address

@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/drivers/mmc/core/host.c
  *
@@ -301,6 +302,11 @@ struct mmc_host *mmc_alloc_host(int extra, struct device *dev)
 	host->max_blk_size = 512;
 	host->max_blk_count = PAGE_CACHE_SIZE / 512;
 
+#ifdef CONFIG_ARCH_EMXX
+	host->card_num = 1;
+	host->select = 0xffffffff;
+#endif
+
 	return host;
 
 free:
@@ -385,3 +391,10 @@ void mmc_free_host(struct mmc_host *host)
 }
 
 EXPORT_SYMBOL(mmc_free_host);
+
+#ifdef CONFIG_SNSC_MMC_CORE_MEMORY_LEAK_FIX
+void mmc_destroy_idr(void)
+{
+	idr_destroy(&mmc_host_idr);
+}
+#endif

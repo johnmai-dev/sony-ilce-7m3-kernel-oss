@@ -1,3 +1,4 @@
+/* 2009-11-26: File changed by Sony Corporation */
 #ifndef _LINUX_MEMPOLICY_H
 #define _LINUX_MEMPOLICY_H 1
 
@@ -20,6 +21,7 @@ enum {
 	MPOL_PREFERRED,
 	MPOL_BIND,
 	MPOL_INTERLEAVE,
+	MPOL_BIND_ORDER,
 	MPOL_MAX,	/* always last member of enum */
 };
 
@@ -103,6 +105,9 @@ struct mempolicy {
 		short 		 preferred_node; /* preferred */
 		nodemask_t	 nodes;		/* interleave/bind */
 		/* undefined for default */
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+		int nodeorder;
+#endif
 	} v;
 	union {
 		nodemask_t cpuset_mems_allowed;	/* relative to these nodes */
@@ -135,16 +140,6 @@ static inline void mpol_cond_put(struct mempolicy *pol)
 {
 	if (mpol_needs_cond_ref(pol))
 		__mpol_put(pol);
-}
-
-extern struct mempolicy *__mpol_cond_copy(struct mempolicy *tompol,
-					  struct mempolicy *frompol);
-static inline struct mempolicy *mpol_cond_copy(struct mempolicy *tompol,
-						struct mempolicy *frompol)
-{
-	if (!frompol)
-		return frompol;
-	return __mpol_cond_copy(tompol, frompol);
 }
 
 extern struct mempolicy *__mpol_dup(struct mempolicy *pol);
@@ -188,7 +183,7 @@ struct sp_node {
 
 struct shared_policy {
 	struct rb_root root;
-	spinlock_t lock;
+	struct mutex mutex;
 };
 
 void mpol_shared_policy_init(struct shared_policy *sp, struct mempolicy *mpol);
@@ -221,8 +216,13 @@ extern enum zone_type policy_zone;
 
 static inline void check_highest_zone(enum zone_type k)
 {
+#ifdef CONFIG_SNSC_MEMPLUG
+	if (k > policy_zone)
+		policy_zone = k;
+#else
 	if (k > policy_zone && k != ZONE_MOVABLE)
 		policy_zone = k;
+#endif
 }
 
 int do_migrate_pages(struct mm_struct *mm,
@@ -268,12 +268,6 @@ static inline void mpol_put(struct mempolicy *p)
 
 static inline void mpol_cond_put(struct mempolicy *pol)
 {
-}
-
-static inline struct mempolicy *mpol_cond_copy(struct mempolicy *to,
-						struct mempolicy *from)
-{
-	return from;
 }
 
 static inline void mpol_get(struct mempolicy *pol)

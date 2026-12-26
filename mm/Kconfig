@@ -84,11 +84,44 @@ config FLAT_NODE_MEM_MAP
 #
 config NEED_MULTIPLE_NODES
 	def_bool y
-	depends on DISCONTIGMEM || NUMA
+	depends on (DISCONTIGMEM || NUMA)
 
 config HAVE_MEMORY_PRESENT
 	def_bool y
 	depends on ARCH_HAVE_MEMORY_PRESENT || SPARSEMEM
+
+config SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+	bool "section number out of page flag"
+	default n
+	depends on SPARSEMEM
+	help
+	  Originally section number is kept as part of page flag, causing
+	  min section size has to be 4MB. Say Y to store the section number
+	  out of page flag, which consumes more memory, but makes possible
+	  a smaller section size.
+
+config SNSC_SPARSE_SECTION_SHIFT
+	int "section size for SPARSE_MEM"
+	default 25
+	depends on SPARSEMEM
+	help
+	  Select section size for SPARSE_MEM as power of 2.
+	  Note that (MAX_ORDER - 1 + PAGE_SHIFT) > SPARSE_SECTION_SHIFT
+	  is a must.
+
+config SNSC_MAX_SECTION_GROUP_NR
+       int "Max section group number"
+       default 8
+       depends on SNSC_GROUP_SPARSEMEM_SECTIONS
+       help
+         Max number of section groups that can be specified by "secgrp=" in
+         kernel cmd line.
+
+config SNSC_4K_KERNEL_COMMAND_LINE
+       bool "Enlarge kernel command line size to 4K"
+       default n
+       help
+         Enlarge kernel command line size to 4K.
 
 #
 # SPARSEMEM_EXTREME (which is the default) does some bootmem
@@ -117,7 +150,7 @@ config SPARSEMEM_VMEMMAP_ENABLE
 
 config SPARSEMEM_ALLOC_MEM_MAP_TOGETHER
 	def_bool y
-	depends on SPARSEMEM && X86_64
+	depends on SPARSEMEM && (X86_64 || SNSC_MEMPLUG)
 
 config SPARSEMEM_VMEMMAP
 	bool "Sparse Memory virtual memmap"
@@ -128,24 +161,135 @@ config SPARSEMEM_VMEMMAP
 	 pfn_to_page and page_to_pfn operations.  This is the most
 	 efficient option when sufficient kernel resources are available.
 
-config HAVE_MEMBLOCK
-	boolean
-
-# eventually, we can have this option just 'select SPARSEMEM'
-config MEMORY_HOTPLUG
-	bool "Allow for memory hot-add"
-	depends on SPARSEMEM || X86_64_ACPI_NUMA
-	depends on HOTPLUG && ARCH_ENABLE_MEMORY_HOTPLUG
-	depends on (IA64 || X86 || PPC_BOOK3S_64 || SUPERH || S390)
+config SNSC_MEMPLUG
+       bool "Enable memplug"
+       default n
+       depends on ARM
 
 config MEMORY_HOTPLUG_SPARSE
 	def_bool y
 	depends on SPARSEMEM && MEMORY_HOTPLUG
 
+config HAVE_MEMBLOCK
+	boolean
+
+# eventually, we can have this option just 'select SPARSEMEM'
+config MEMORY_HOTPLUG
+	bool "Allow for memory hot plug"
+	default y
+	depends on SPARSEMEM || X86_64_ACPI_NUMA
+	depends on HOTPLUG && ARCH_ENABLE_MEMORY_HOTPLUG
+	depends on (IA64 || X86 || PPC_BOOK3S_64 || SUPERH || S390 || ARM)
+	depends on SNSC_MEMPLUG
+
 config MEMORY_HOTREMOVE
 	bool "Allow for memory hot remove"
+	default y
 	depends on MEMORY_HOTPLUG && ARCH_ENABLE_MEMORY_HOTREMOVE
+	depends on NUMA
 	depends on MIGRATION
+	depends on SNSC_MEMPLUG
+
+config SNSC_RELEASE_ON_HOTREMOVE
+	bool "Release clean pages instead of migration"
+	default n
+	depends on MEMORY_HOTREMOVE
+	help
+	  Release clean pages instead of migration
+
+config SNSC_OOMK_ON_HOTREMOVE_FAILURE
+	bool "Invoke oom killer when memory is not enough while hot-removing"
+	default n
+	depends on MEMORY_HOTREMOVE
+	help
+	  Invoke oom killer when memory is not enough while hot-removing
+
+config SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+	bool "Freeze processes before hot remove and thaw them after"
+	default n
+	depends on MEMORY_HOTREMOVE
+	depends on PM
+	help
+	  Freeze processes before hot remove and thaw them after
+
+config SNSC_PROCESSES_FREEZE_THAW_TIME_MEASUREMENT
+	bool "Measure processes freeze/thaw time"
+	default n
+	depends on SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+	help
+	  Measure processes freeze/thaw time
+
+config SNSC_USE_NODE_ORDER
+	bool "Use nodeorder= to specify memory allocation order"
+	default y
+	depends on MEMORY_HOTREMOVE
+	help
+	  Use nodeorder= to specify memory allocation order
+
+config SNSC_MAX_NODEORDER
+	int "Max nodeorder number"
+	default "8"
+	depends on SNSC_USE_NODE_ORDER
+	help
+	  Max nodeorder number which can be used in nodeorder= cmdline parameter.
+
+config SNSC_MAX_FILE_NODEORDER
+	int "Max num of file_nodeorder"
+	default "16"
+	depends on SNSC_USE_NODE_ORDER
+	help
+	  Max num of file_nodeorder= cmdline parameter.
+
+config SNSC_MAX_PATTERN_LEN
+	int "Max length of pattern in file_nodeorder"
+	default "128"
+	depends on SNSC_USE_NODE_ORDER
+	help
+	  Max length of pattern in file_nodeorder= cmdline parameter.
+
+config SNSC_USE_NODE_ORDER_DEBUG
+	bool "Print out nodeorder related debug info"
+	default y
+	depends on SNSC_USE_NODE_ORDER
+	help
+	  Print out nodeorder related debug info
+
+config SNSC_KEEP_OFFLINED_PAGES_REFERENCED
+	bool
+	default y
+	depends on (MEMORY_HOTREMOVE && SNSC)
+	help
+	  Originally pages will be set to unreferenced after being
+	  offlined. Say 'y' here to keep offlined pages referenced. This
+	  allows drivers to support mmap() of hot-removed regions as
+	  Direct-IO buffer.
+
+config SNSC_ENABLE_MMAP_HACK_FOR_DIRECT_IO_TEST
+	bool "Enable mmap() hack for Direct IO test"
+	default n
+	depends on (MEMORY_HOTREMOVE && SNSC)
+	help
+	  To support testing Direct I/O on /dev/mem region, enable hack of
+	  mmap(). Without this, O_DIRECT read/write on region mmap()ing
+	  memrsv'ed region through /dev/mem will fail.
+
+config SNSC_MEMPLUG_VERBOSE
+	bool "Verbose memplug kernel message"
+	default n
+	depends on SNSC_MEMPLUG
+	help
+	  Say 'y' here to show memplug kernel message such as
+	  online/offline success/failure, etc.. If say 'n', you have to judge
+	  success/failure by checking write()'s return value.
+
+config SNSC_MEMPLUG_ENABLE_MIGRATION_SEMAPHORE
+        bool
+        default y
+        depends on MEMORY_HOTREMOVE
+        help
+	  Protect page migration with rw_sem. Some places may have race
+	  condition with page migration, such as stack shifting and
+	  migration pte entry waiting.
 
 #
 # If we have space for more page flags then we can enable additional
@@ -158,6 +302,29 @@ config MEMORY_HOTREMOVE
 config PAGEFLAGS_EXTENDED
 	def_bool y
 	depends on 64BIT || SPARSEMEM_VMEMMAP || !SPARSEMEM
+
+config SNSC_MEMORY_RESERVE_SUPPORT
+       bool "Memory reserve support"
+       def_bool n
+       help
+         If this configuration is enabled, "memrsv=" can be used in kernel
+         command line to specify memory reserve areas.
+
+config SNSC_MAX_RESERVE_AREA
+	int "max reservable areas"
+	default 4
+	depends on SNSC_MEMORY_RESERVE_SUPPORT
+	help
+	  support for kernel parameters memmap=nn[mMkK][@$#]nn[mMkK]
+	  you can set the reserve area by kernel command line below
+	  note:
+		there is no differences between nn@nn nn#nn nn$nn
+		in arm platform
+
+config NODEZERO_ALLOCATION
+        bool "Allocate all node-related data on Node 0"
+	depends on DISCONTIGMEM || NUMA
+	default y
 
 # Heavily threaded applications may benefit from splitting the mm-wide
 # page_table_lock, so that faults on different parts of the user address
@@ -198,6 +365,29 @@ config MIGRATION
 	  pages as migration can relocate pages to satisfy a huge page
 	  allocation instead of reclaiming.
 
+config SNSC_PAGE_MIGRATION_ALIAS_FIX
+	bool
+	default y
+	depends on MIGRATION
+	help
+	  When doing migrate_pages(), by default, kernel don't flush
+	  destination page's D-cache. On platforms with virtual alias
+	  problem, user program may get incoherent content of the
+	  destination page. Even with non-aliasing D-cache, we need to
+	  keep coherency between I-cache and D-cache.
+	  This option forces kernel to flush destination page's D-cache
+	  after it's copied.
+
+config SNSC_PAGE_MIGRATION_DISABLE_PROCESS_MIGRATION
+	bool
+	default y
+	depends on ARM && CPU_V6 && SMP
+	help
+	  Disables process migration while performing page migration to
+	  make sure that copy_page() and flush_dcache_page() happens on
+	  the same core.
+	  This config is only needed on ARM11 MPCore.
+
 config PHYS_ADDR_T_64BIT
 	def_bool 64BIT || ARCH_PHYS_ADDR_T_64BIT
 
@@ -220,6 +410,16 @@ config VIRT_TO_BUS
 	def_bool y
 	depends on !ARCH_NO_VIRT_TO_BUS
 
+config KSWAPD_SHOULD_ONLY_WAIT_ON_IO_IF_THERE_IS_IO
+	bool "kswapd should only wait on IO if there is IO"
+	default n
+	help
+	  A kswapd waits the completion of I/O operations, which increase
+	  free pages, under some condition. But, it unnecessarily waits
+	  when no I/O operation is in progress.
+	  Say Y to check whether I/O operation is in progress before
+	  waiting.
+
 config MMU_NOTIFIER
 	bool
 
@@ -236,6 +436,14 @@ config KSM
 	  See Documentation/vm/ksm.txt for more information: KSM is inactive
 	  until a program has madvised that an area is MADV_MERGEABLE, and
 	  root has set /sys/kernel/mm/ksm/run to 1 (if CONFIG_SYSFS is set).
+
+config UNIPAGE
+	bool "Enable UniPage"
+	depends on KSM
+
+config UNIPAGE_DEBUG
+	bool "Enable Debug for UniPage"
+	depends on UNIPAGE
 
 config DEFAULT_MMAP_MIN_ADDR
         int "Low address space to protect from user allocation"
@@ -304,7 +512,7 @@ config NOMMU_INITIAL_TRIM_EXCESS
 
 config TRANSPARENT_HUGEPAGE
 	bool "Transparent Hugepage Support"
-	depends on X86 && MMU
+	depends on X86 && MMU && !PREEMPT_RT_FULL
 	select COMPACTION
 	help
 	  Transparent Hugepages allows the kernel to use huge pages and
@@ -340,6 +548,14 @@ choice
 	  benefit.
 endchoice
 
+config SNSC_MM_WAIT_PAGEWRITEBACK
+        bool "Wait for page writeback finish under memory poverty condition"
+        depends on SNSC
+        default n
+        help
+          Adds wait for page writeback finish to get a free page
+ 	  when try_to_free_pages() is called under the memory poverty condition.
+
 #
 # UP and nommu archs use km based percpu allocator
 #
@@ -370,3 +586,13 @@ config CLEANCACHE
 	  in a negligible performance hit.
 
 	  If unsure, say Y to enable cleancache
+
+config PAGECACHE_PREALLOC
+	bool "Pagecache Prealloc to reduce cache flush overhead"
+	default y
+	depends on SNSC_ARM_DMA_REDUCE_CACHE_OPS_SMP
+	select EJ_FLUSH_ENTIRE_L2CACHE
+
+if SNSC
+source "mm/Kconfig.snsc"
+endif

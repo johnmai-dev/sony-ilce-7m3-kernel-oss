@@ -91,6 +91,19 @@ tune-$(CONFIG_CPU_FEROCEON)	:=$(call cc-option,-mtune=marvell-f,-mtune=xscale)
 tune-$(CONFIG_CPU_V6)		:=$(call cc-option,-mtune=arm1136j-s,-mtune=strongarm)
 tune-$(CONFIG_CPU_V6K)		:=$(call cc-option,-mtune=arm1136j-s,-mtune=strongarm)
 
+ifeq ($(CONFIG_ARM_ERRATA_408022_FORCE_CHECK),y)
+# Scan ELF image for ARM1136JF-S erratum 408022 and force
+# build to fail if Context ID write error condition(s) exist.
+quiet_cmd_arm1136_cid_scan = ARM1136_CID_SCAN  $@
+	cmd_arm1136_cid_scan = $(OBJDUMP) -d $@ >$@.das && \
+	$(PERL) $(srctree)/scripts/scan4arm11ContextIDwrite.pl $@.das; \
+	if [ $$? -ne 0 ]; then	\
+		/bin/false;	\
+	else			\
+		rm -f $@.das;	\
+	fi
+endif
+
 ifeq ($(CONFIG_AEABI),y)
 CFLAGS_ABI	:=-mabi=aapcs-linux -mno-thumb-interwork
 else
@@ -129,6 +142,11 @@ ifeq ($(CONFIG_ARCH_SA1100),y)
 textofs-$(CONFIG_SA1111) := 0x00208000
 endif
 
+machine-$(CONFIG_ARCH_CXD90014)		:= cxd90014
+textofs-$(CONFIG_ARCH_CXD90014)		:= $(CONFIG_CXD90014_TEXT_OFFSET)
+machine-$(CONFIG_ARCH_CXD900X0)		:= cxd900x0
+textofs-$(CONFIG_ARCH_CXD900X0)		:= $(CONFIG_CXD900X0_TEXT_OFFSET)
+
 # Machine directory name.  This list is sorted alphanumerically
 # by CONFIG_* macro name.
 machine-$(CONFIG_ARCH_AT91)		:= at91
@@ -161,6 +179,7 @@ machine-$(CONFIG_ARCH_MX25)		:= imx
 machine-$(CONFIG_ARCH_MX3)		:= imx
 machine-$(CONFIG_ARCH_MX5)		:= mx5
 machine-$(CONFIG_ARCH_MXS)		:= mxs
+machine-$(CONFIG_ARCH_NE1)		:= ne1
 machine-$(CONFIG_ARCH_NETX)		:= netx
 machine-$(CONFIG_ARCH_NOMADIK)		:= nomadik
 machine-$(CONFIG_ARCH_OMAP1)		:= omap1
@@ -196,6 +215,7 @@ machine-$(CONFIG_MACH_SPEAR300)		:= spear3xx
 machine-$(CONFIG_MACH_SPEAR310)		:= spear3xx
 machine-$(CONFIG_MACH_SPEAR320)		:= spear3xx
 machine-$(CONFIG_MACH_SPEAR600)		:= spear6xx
+machine-$(CONFIG_ARCH_EMXX)		:= emxx
 
 # Platform directory name.  This list is sorted alphanumerically
 # by CONFIG_* macro name.
@@ -249,6 +269,7 @@ endif
 core-$(CONFIG_FPE_NWFPE)	+= arch/arm/nwfpe/
 core-$(CONFIG_FPE_FASTFPE)	+= $(FASTFPE_OBJ)
 core-$(CONFIG_VFP)		+= arch/arm/vfp/
+# core-$(CONFIG_SNSC)		+= arch/arm/snsc/
 
 # If we have a machine-specific directory, then include it in the build.
 core-y				+= arch/arm/kernel/ arch/arm/mm/ arch/arm/common/
@@ -265,6 +286,48 @@ else
 KBUILD_IMAGE := zImage
 endif
 
+#
+# Override default kernel image.
+#
+# -- using ext file --
+# KBUILD_IMAGE := $(shell if [ -f .image_name ]; then \
+# 				echo "`cat .image_name`"; \
+# 		       else \
+# 				echo "zImage"; \
+# 		       fi)
+
+# -- long list of ifdef/endif (arch/mips) --
+# ifdef CONFIG_ARCH_REALVIEW
+# KBUILD_IMAGE := uImage
+# endif
+# ifdef CONFIG_ARCH_OMAP
+# KBUILD_IMAGE := uImage
+# endif
+# ifdef CONFIG_ARCH_MXC
+# KBUILD_IMAGE := zImage
+# endif
+
+# -- embed in config (arch/powerpc) --
+# snip
+
+# -- no new def in config but use config target names --
+defaultimage-$(CONFIG_ARCH_REALVIEW) := uImage
+defaultimage-$(CONFIG_ARCH_OMAP)     := uImage
+defaultimage-$(CONFIG_ARCH_MXC)      := zImage
+defaultimage-$(CONFIG_ARCH_EMXX)     := uImage
+defaultimage-$(CONFIG_ARCH_CXD90014)	+= vmlinux.bin
+defaultimage-$(CONFIG_ARCH_CXD900X0)	+= vmlinux.bin
+defaultimage-$(CONFIG_SNSC_BOOT_FORMAT)	:=
+defaultimage-$(CONFIG_SNSC_BOOT_BIN)	+= vmlinux.bin
+defaultimage-$(CONFIG_SNSC_BOOT_BIN_GZ)	+= vmlinux.bin.gz
+defaultimage-$(CONFIG_SNSC_BOOT_ELF)	+= vmlinux.elf
+defaultimage-$(CONFIG_SNSC_BOOT_ELF_GZ)	+= vmlinux.elf.gz
+KBUILD_IMAGE := $(defaultimage-y)
+
+# -- no new def in config but use config target names --
+defaultimage-$(CONFIG_ARCH_NE1)      := uImage
+KBUILD_IMAGE := $(defaultimage-y)
+
 all:	$(KBUILD_IMAGE)
 
 boot := arch/arm/boot
@@ -278,8 +341,22 @@ bzImage: zImage
 zImage Image xipImage bootpImage uImage: vmlinux
 	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $(boot)/$@
 
+.NOTPARALLEL: vmlinux.bin vmlinux.bin.gz vmlinux.elf vmlinux.elf.gz
+
+vmlinux.bin vmlinux.bin.gz vmlinux.elf vmlinux.elf.gz: vmlinux
+	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $(boot)/$@
+	$(Q)cp $(boot)/$@ .
+
 zinstall uinstall install: vmlinux
 	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $@
+
+CLEAN_FILES += vmlinux.bin vmlinux.bin.gz vmlinux.elf vmlinux.elf.gz
+
+%.dtb:
+	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $(boot)/$@
+
+dtbs:
+	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $(boot)/$@
 
 # We use MRPROPER_FILES and CLEAN_FILES now
 archclean:
@@ -291,12 +368,17 @@ i zi:;	$(Q)$(MAKE) $(build)=$(boot) MACHINE=$(MACHINE) $@
 
 
 define archhelp
-  echo  '* zImage        - Compressed kernel image (arch/$(ARCH)/boot/zImage)'
+  echo  '  vmlinux.bin   - Raw binary kernel image'
+  echo  '  vmlinux.bin.gz- Gzipped raw binary kernel image'
+  echo  '  vmlinux.elf   - Stripped ELF kernel image'
+  echo  '  vmlinux.elf.gz- Stripped & gzipped ELF kernel image'
+  echo  '  zImage        - Compressed kernel image (arch/$(ARCH)/boot/zImage)'
   echo  '  Image         - Uncompressed kernel image (arch/$(ARCH)/boot/Image)'
-  echo  '* xipImage      - XIP kernel image, if configured (arch/$(ARCH)/boot/xipImage)'
+  echo  '  xipImage      - XIP kernel image, if configured (arch/$(ARCH)/boot/xipImage)'
   echo  '  uImage        - U-Boot wrapped zImage'
   echo  '  bootpImage    - Combined zImage and initial RAM disk' 
   echo  '                  (supply initrd image via make variable INITRD=<path>)'
+  echo  '  dtbs          - Build device tree blobs for enabled boards'
   echo  '  install       - Install uncompressed kernel'
   echo  '  zinstall      - Install compressed kernel'
   echo  '  uinstall      - Install U-Boot wrapped compressed kernel'

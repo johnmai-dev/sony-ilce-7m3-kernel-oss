@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /******************************************************************************
  *
  * Copyright(c) 2005 - 2011 Intel Corporation. All rights reserved.

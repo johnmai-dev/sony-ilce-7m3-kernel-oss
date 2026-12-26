@@ -1,3 +1,4 @@
+/* 2009-04-27: File changed by Sony Corporation */
 /*  linux/include/linux/clocksource.h
  *
  *  This file contains the structure definitions for clocksources.
@@ -347,5 +348,8 @@ extern int clocksource_mmio_init(void __iomem *, const char *,
 	unsigned long, int, unsigned, cycle_t (*)(struct clocksource *));
 
 extern int clocksource_i8253_init(void);
+
+extern unsigned long cycles_to_usecs(cycle_t);
+extern cycle_t irsoff_clocksource_read(void);
 
 #endif /* _LINUX_CLOCKSOURCE_H */

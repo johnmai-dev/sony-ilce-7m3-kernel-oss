@@ -1,3 +1,4 @@
+/* 2012-06-14: File changed by Sony Corporation */
 /*
  * Runtime locking correctness validator
  *
@@ -111,12 +112,31 @@ struct lock_class {
 };
 
 #ifdef CONFIG_LOCK_STAT
+
+extern int lock_stat_percpu;
+
 struct lock_time {
 	s64				min;
 	s64				max;
 	s64				total;
 	unsigned long			nr;
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+	/*
+	 * memory used by all bin[]:
+	 * 1024   MAX_LOCKDEP_KEYS_BITS == 10
+	 *    4   struct lock_timer fields in struct lock_class_stats
+	 *    8   sizeof(bin[0])
+	 *   64   MAX_LT_BIN
+	 *    ==> 1024 * 4 * 8 * 64 = 2 MB
+	 */
+#define MAX_LT_BIN 64
+	unsigned long			bin[MAX_LT_BIN];
+#endif
 };
+
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+extern int lock_stat_histogram;
+#endif
 
 enum bounce_type {
 	bounce_acquired_write,
@@ -139,6 +159,8 @@ struct lock_class_stats {
 	unsigned long			bounces[nr_bounce_types];
 };
 
+struct lock_class_stats
+*lock_class_stats_cpu(struct lock_class *class, int cpu);
 struct lock_class_stats lock_stats(struct lock_class *class);
 void clear_lock_stats(struct lock_class *class);
 #endif
@@ -185,7 +207,12 @@ struct lock_chain {
 	u64				chain_key;
 };
 
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+/* reduce number of measured locks, else histogram requires too much space */
+#define MAX_LOCKDEP_KEYS_BITS		10
+#else
 #define MAX_LOCKDEP_KEYS_BITS		13
+#endif
 /*
  * Subtract one because we offset hlock->class_idx by 1 in order
  * to make 0 mean no class. This avoids overflowing the class_idx

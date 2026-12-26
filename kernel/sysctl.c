@@ -1,3 +1,4 @@
+/* 2009-04-27: File changed by Sony Corporation */
 /*
  * sysctl.c: General linux system control interface
  *
@@ -57,6 +58,7 @@
 #include <linux/pipe_fs_i.h>
 #include <linux/oom.h>
 #include <linux/kmod.h>
+#include <linux/backtracetest.h>
 
 #include <asm/uaccess.h>
 #include <asm/processor.h>
@@ -121,12 +123,30 @@ static int __maybe_unused two = 2;
 static int __maybe_unused three = 3;
 static unsigned long one_ul = 1;
 static int one_hundred = 100;
+
+extern int irqs_off_enable;
+extern int irqs_preempt_off_enable;
+extern int preempt_off_enable;
+extern int irqs_time_enable;
+extern int rt_debug_enable;
+extern int irqs_dump_cpu;
+extern int irqs_off_dump_threshold;
+extern int irqs_preempt_off_dump_threshold;
+extern int preempt_off_dump_threshold;
+extern int trace_print_loc_1;
+extern int trace_use_raw_cycles;
+
+
 #ifdef CONFIG_PRINTK
 static int ten_thousand = 10000;
 #endif
 
 /* this is needed for the proc_doulongvec_minmax of vm_dirty_bytes */
 static unsigned long dirty_bytes_min = 2 * PAGE_SIZE;
+
+#ifdef CONFIG_SNSC_THREAD_RSS_HISTORY
+extern int thread_rss_threshold;
+#endif
 
 /* this is needed for the proc_dointvec_minmax for [fs_]overflow UID and GID */
 static int maxolduid = 65535;
@@ -172,8 +192,13 @@ static int proc_taint(struct ctl_table *table, int write,
 #endif
 
 #ifdef CONFIG_PRINTK
-static int proc_dmesg_restrict(struct ctl_table *table, int write,
+static int proc_dointvec_minmax_sysadmin(struct ctl_table *table, int write,
 				void __user *buffer, size_t *lenp, loff_t *ppos);
+
+#ifdef CONFIG_SNSC_PRINTK_WATCHDOG
+extern int printk_watchdog_sysctl_handler(struct ctl_table *table, int write,
+			       void __user *buffer, size_t *lenp, loff_t *ppos);
+#endif
 #endif
 
 #ifdef CONFIG_MAGIC_SYSRQ
@@ -279,6 +304,15 @@ static struct ctl_table kern_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
+#ifdef CONFIG_SNSC_THREAD_RSS_HISTORY
+	{
+		.procname       = "thread_rss_threshold",
+		.data           = &thread_rss_threshold,
+		.maxlen         = sizeof(int),
+		.mode           = 0644,
+		.proc_handler   = proc_dointvec,
+       },
+#endif
 #ifdef CONFIG_SCHED_DEBUG
 	{
 		.procname	= "sched_min_granularity_ns",
@@ -354,6 +388,7 @@ static struct ctl_table kern_table[] = {
 		.extra2		= &one,
 	},
 #endif
+#ifndef CONFIG_EJ_SS_MISC
 	{
 		.procname	= "sched_rt_period_us",
 		.data		= &sysctl_sched_rt_period,
@@ -368,6 +403,7 @@ static struct ctl_table kern_table[] = {
 		.mode		= 0644,
 		.proc_handler	= sched_rt_handler,
 	},
+#endif /* !CONFIG_EJ_SS_MISC */
 #ifdef CONFIG_SCHED_AUTOGROUP
 	{
 		.procname	= "sched_autogroup_enabled",
@@ -377,6 +413,15 @@ static struct ctl_table kern_table[] = {
 		.proc_handler	= proc_dointvec_minmax,
 		.extra1		= &zero,
 		.extra2		= &one,
+	},
+#endif
+#ifdef CONFIG_LOCK_STAT_HISTOGRAM
+	{
+		.procname	= "lock_stat_histogram",
+		.data		= &lock_stat_histogram,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
 	},
 #endif
 #ifdef CONFIG_PROVE_LOCKING
@@ -396,6 +441,13 @@ static struct ctl_table kern_table[] = {
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
 	},
+	{
+		.procname       = "lock_stat_percpu",
+		.data           = &lock_stat_percpu,
+		.maxlen         = sizeof(int),
+		.mode           = 0644,
+		.proc_handler   = &proc_dointvec,
+        },
 #endif
 	{
 		.procname	= "panic",
@@ -709,7 +761,7 @@ static struct ctl_table kern_table[] = {
 		.data		= &dmesg_restrict,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= proc_dointvec_minmax,
+		.proc_handler	= proc_dointvec_minmax_sysadmin,
 		.extra1		= &zero,
 		.extra2		= &one,
 	},
@@ -718,10 +770,37 @@ static struct ctl_table kern_table[] = {
 		.data		= &kptr_restrict,
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
-		.proc_handler	= proc_dmesg_restrict,
+		.proc_handler	= proc_dointvec_minmax_sysadmin,
 		.extra1		= &zero,
 		.extra2		= &two,
 	},
+#ifdef CONFIG_SNSC_PRINTK_WATCHDOG
+	{
+		.procname	= "printk_watchdog_sec",
+		.data		= &printk_watchdog_sec,
+		.maxlen		= sizeof (int),
+		.mode		= 0644,
+		.proc_handler	= printk_watchdog_sysctl_handler,
+	},
+#endif
+#ifdef CONFIG_SNSC_FORCE_RCU_STALL_PRINTK
+	{
+		.procname	= "snsc_force_cpu_stall_printk",
+		.data		= &snsc_force_cpu_stall_printk,
+		.maxlen		= sizeof (int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+#endif
+#ifdef CONFIG_SNSC_FORCE_SOFTLOCKUP_PRINTK
+	{
+		.procname	= "snsc_force_softlockup_printk",
+		.data		= &snsc_force_softlockup_printk,
+		.maxlen		= sizeof (int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+#endif
 #endif
 	{
 		.procname	= "ngroups_max",
@@ -982,6 +1061,108 @@ static struct ctl_table kern_table[] = {
 		.maxlen		= sizeof(int),
 		.mode		= 0644,
 		.proc_handler	= proc_dointvec,
+	},
+#endif
+
+#ifdef CONFIG_BACKTRACE_SELF_TEST
+	{
+		.procname	= "backtrace_test_irq_target",
+		.data		= &backtrace_test_irq_target,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec,
+	},
+#endif
+
+#ifdef CONFIG_SNSC_RT_TRACE
+	{
+		.procname	= "rt_debug_enable",
+		.data		= &rt_debug_enable,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#ifdef CONFIG_SNSC_DEBUG_IRQ_DURATION
+	{
+		.procname	= "irqs_time_enable",
+		.data		= &irqs_time_enable,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#ifdef CONFIG_SNSC_LITE_IRQSOFF
+	{
+		.procname	= "irqs_off_enable",
+		.data		= &irqs_off_enable,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#if defined(CONFIG_SNSC_LITE_IRQSOFF) && defined(CONFIG_SNSC_LITE_PREEMPTOFF)
+	{
+		.procname	= "irqs_preempt_off_enable",
+		.data		= &irqs_preempt_off_enable,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#ifdef CONFIG_SNSC_LITE_PREEMPTOFF
+	{
+		.procname	= "preempt_off_enable",
+		.data		= &preempt_off_enable,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#if defined(CONFIG_SNSC_LITE_IRQSOFF) || defined(CONFIG_SNSC_LITE_PREEMPTOFF)
+	{
+		.procname	= "irqs_dump_cpu",
+		.data		= &irqs_dump_cpu,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+	{
+		.procname	= "irqs_off_dump_threshold",
+		.data		= &irqs_off_dump_threshold,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+	{
+		.procname	= "irqs_preempt_off_dump_threshold",
+		.data		= &irqs_preempt_off_dump_threshold,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+	{
+		.procname	= "preempt_off_dump_threshold",
+		.data		= &preempt_off_dump_threshold,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+	{
+		.procname	= "trace_print_loc_1",
+		.data		= &trace_print_loc_1,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+	},
+#endif
+#if defined(CONFIG_SNSC_RT_TRACE) || defined(CONFIG_SNSC_LITE_IRQSOFF)
+	{
+		.procname	= "trace_use_raw_cycles",
+		.data		= &trace_use_raw_cycles,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
 	},
 #endif
 	{ }
@@ -1323,6 +1504,16 @@ static struct ctl_table vm_table[] = {
 		.proc_handler	= proc_dointvec_minmax,
 		.extra1		= &zero,
 		.extra2		= &one,
+	},
+#endif
+#ifdef CONFIG_SNSC_KSWAPD_DYNAMIC_DEF_PRIORITY
+	{
+		.procname	= "kswapd_def_priority",
+		.data		= &saved_kswapd_def_priority,
+		.maxlen		= sizeof(saved_kswapd_def_priority),
+		.mode		= 0644,
+		.proc_handler	= &proc_dointvec,
+		.extra1		= &zero,
 	},
 #endif
 	{
@@ -2416,7 +2607,7 @@ static int proc_taint(struct ctl_table *table, int write,
 }
 
 #ifdef CONFIG_PRINTK
-static int proc_dmesg_restrict(struct ctl_table *table, int write,
+static int proc_dointvec_minmax_sysadmin(struct ctl_table *table, int write,
 				void __user *buffer, size_t *lenp, loff_t *ppos)
 {
 	if (write && !capable(CAP_SYS_ADMIN))

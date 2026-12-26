@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 #ifndef _LINUX_PAGEMAP_H
 #define _LINUX_PAGEMAP_H
 
@@ -14,6 +15,33 @@
 #include <linux/bitops.h>
 #include <linux/hardirq.h> /* for in_interrupt() */
 #include <linux/hugetlb_inline.h>
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+#define MAX_NODE_ORDER_NU	(CONFIG_SNSC_MAX_NODEORDER + 1)
+#define MAX_NODES_PER_ORDER	MAX_NUMNODES
+#define MAX_FILE_NODEORDER	CONFIG_SNSC_MAX_FILE_NODEORDER
+#define MAX_PATTERN_LEN		CONFIG_SNSC_MAX_PATTERN_LEN
+
+#define OPENTYPE_RO		0
+#define OPENTYPE_RW		1
+
+#define NODEORDER_UNKNOWN		(-1)
+#define NODEORDER_HAS_NO_FILE_ORDER	(-2)
+
+struct nodeorder_t{
+	struct zonelist *ro_exclude_zl, *rw_exclude_zl;
+	int node_num[MAX_NODES_PER_ORDER + 1];
+};
+
+struct file_nodeorder_t{
+	char pattern[MAX_PATTERN_LEN];
+	int nodeorder;
+};
+
+extern struct nodeorder_t nodeorder[MAX_NODE_ORDER_NU];
+extern int nodeorder_matching_node(const char *filepath);
+extern struct page *__page_cache_alloc_nodeorder(gfp_t gfp, const struct address_space *x);
+#endif
 
 /*
  * Bits in mapping->flags.  The lower __GFP_BITS_SHIFT bits are the page
@@ -211,18 +239,31 @@ static inline struct page *__page_cache_alloc(gfp_t gfp)
 
 static inline struct page *page_cache_alloc(struct address_space *x)
 {
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	return __page_cache_alloc_nodeorder(mapping_gfp_mask(x), x);
+#else
 	return __page_cache_alloc(mapping_gfp_mask(x));
+#endif
 }
 
 static inline struct page *page_cache_alloc_cold(struct address_space *x)
 {
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	return __page_cache_alloc_nodeorder(mapping_gfp_mask(x)|__GFP_COLD, x);
+#else
 	return __page_cache_alloc(mapping_gfp_mask(x)|__GFP_COLD);
+#endif
 }
 
 static inline struct page *page_cache_alloc_readahead(struct address_space *x)
 {
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	return __page_cache_alloc_nodeorder(mapping_gfp_mask(x) |
+				  __GFP_COLD | __GFP_NORETRY | __GFP_NOWARN, x);
+#else
 	return __page_cache_alloc(mapping_gfp_mask(x) |
 				  __GFP_COLD | __GFP_NORETRY | __GFP_NOWARN);
+#endif
 }
 
 typedef int filler_t(void *, struct page *);

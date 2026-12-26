@@ -1,3 +1,4 @@
+/* 2008-12-16: File changed by Sony Corporation */
 /*
  * Macros for manipulating and testing flags related to a
  * pageblock_nr_pages number of pages.
@@ -49,8 +50,20 @@ extern int pageblock_order;
 
 #else /* CONFIG_HUGETLB_PAGE */
 
+#ifdef CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG
+
+/*
+ * pageblock size should not be bigger than section size.
+ * Here, we define each section contains 2 pageblocks.
+ */
+#define pageblock_order		(SECTION_SIZE_BITS - PAGE_SHIFT - 1)
+
+#else /* !CONFIG_SECTION_NR_OUT_OF_PAGE_FLAG */
+
 /* If huge pages are not used, group by MAX_ORDER_NR_PAGES */
 #define pageblock_order		(MAX_ORDER-1)
+
+#endif /* CONFIG_SECTION_NR_OUT_OF_PAGE_FLAG */
 
 #endif /* CONFIG_HUGETLB_PAGE */
 

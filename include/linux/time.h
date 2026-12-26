@@ -1,3 +1,4 @@
+/* 2011-01-13: File changed by Sony Corporation */
 #ifndef _LINUX_TIME_H
 #define _LINUX_TIME_H
 
@@ -7,6 +8,7 @@
 # include <linux/cache.h>
 # include <linux/seqlock.h>
 # include <linux/math64.h>
+# include <linux/version.h>
 #endif
 
 #ifndef _STRUCT_TIMESPEC
@@ -107,11 +109,36 @@ static inline struct timespec timespec_sub(struct timespec lhs,
 	return ts_delta;
 }
 
+#define KTIME_MAX			((s64)~((u64)1 << 63))
+#if (BITS_PER_LONG == 64)
+# define KTIME_SEC_MAX			(KTIME_MAX / NSEC_PER_SEC)
+#else
+# define KTIME_SEC_MAX			LONG_MAX
+#endif
+
 /*
  * Returns true if the timespec is norm, false if denorm:
  */
-#define timespec_valid(ts) \
-	(((ts)->tv_sec >= 0) && (((unsigned long) (ts)->tv_nsec) < NSEC_PER_SEC))
+static inline bool timespec_valid(const struct timespec *ts)
+{
+	/* Dates before 1970 are bogus */
+	if (ts->tv_sec < 0)
+		return false;
+	/* Can't have more nanoseconds then a second */
+	if ((unsigned long)ts->tv_nsec >= NSEC_PER_SEC)
+		return false;
+	return true;
+}
+
+static inline bool timespec_valid_strict(const struct timespec *ts)
+{
+	if (!timespec_valid(ts))
+		return false;
+	/* Disallow values that could overflow ktime_t */
+	if ((unsigned long long)ts->tv_sec >= KTIME_SEC_MAX)
+		return false;
+	return true;
+}
 
 extern void read_persistent_clock(struct timespec *ts);
 extern void read_boot_clock(struct timespec *ts);
@@ -201,6 +228,8 @@ struct tm {
 };
 
 void time_to_tm(time_t totalsecs, int offset, struct tm *result);
+
+extern unsigned long long printk_cpu_clock(int cpu);
 
 /**
  * timespec_to_ns - Convert timespec to nanoseconds
@@ -297,6 +326,15 @@ struct itimerval {
 #define CLOCK_BOOTTIME			7
 #define CLOCK_REALTIME_ALARM		8
 #define CLOCK_BOOTTIME_ALARM		9
+
+/* The ID of snsc_raw_clock (POSIX non-compliant) */
+#if LINUX_VERSION_CODE <= KERNEL_VERSION(2,6,39)
+#define CLOCK_SNSC_RAW_CLOCK		9
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(3,0,0)
+#define CLOCK_SNSC_RAW_CLOCK		15
+#else
+#error "CLOCK_SNSC_RAW_CLOCK will conflict with CLOCK_BOOTTIME_ALARM"
+#endif
 
 /*
  * The IDs of various hardware clocks:

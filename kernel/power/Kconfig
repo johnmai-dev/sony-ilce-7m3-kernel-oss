@@ -91,6 +91,20 @@ config PM_SLEEP
 	def_bool y
 	depends on SUSPEND || HIBERNATE_CALLBACKS
 
+config SNSC_SAFE_SUSPEND
+	bool "Mark FS clean on Suspend"
+	depends on PM && SNSC
+	---help---
+	Mark Filesytem states clean on Suspend.
+
+config SNSC_SAVE_AFFINITY
+	bool "Save CPU affinity on Suspend"
+	depends on PM && SNSC && SMP
+	default y
+
+config ARCH_HAS_PM_SUSPEND_DISK
+	bool
+
 config PM_SLEEP_SMP
 	def_bool y
 	depends on SMP
@@ -227,3 +241,37 @@ config PM_OPP
 config PM_RUNTIME_CLK
 	def_bool y
 	depends on PM_RUNTIME && HAVE_CLK
+
+
+config WARM_BOOT_IMAGE
+       bool "Warm Boot Image Create Mode"
+       depends on (PM && ARCH_EJ)
+       default y
+
+config WBI_DVERSION
+       hex "Warm Boot Image dVersion"
+       default 0x20060224
+       depends on WARM_BOOT_IMAGE
+
+config WBI_COMPRESS
+       bool "compress WBI"
+       depends on WARM_BOOT_IMAGE
+       select LZ77_DEFLATE
+       default y
+
+config WBI_LZ77_COMPRESS
+       bool "compress WBI with LZ77(default is RLE)"
+       depends on WBI_COMPRESS
+       default y
+
+config WBI_NOT_KERNEL_RO
+       bool "exclude the Kernel Text Section from WBI"
+       depends on WARM_BOOT_IMAGE
+       default n
+
+config WBI_DEV_XMODEM
+       bool "support xmodem as wbi device"
+       default N
+       depends on WARM_BOOT_IMAGE
+source kernel/power/Kconfig.snsc
+source kernel/power/ssboot/Kconfig

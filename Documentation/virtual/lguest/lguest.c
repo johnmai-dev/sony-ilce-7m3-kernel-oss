@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*P:100
  * This is the Launcher code, a simple program which lays out the "physical"
  * memory for the new Guest by mapping the kernel image and the virtual

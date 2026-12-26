@@ -1,3 +1,4 @@
+/* 2012-07-04: File changed by Sony Corporation */
 /*
  * IPv6 Address Label subsystem
  * for the IPv6 "Default" Source Address Selection
@@ -81,6 +82,57 @@ static const __net_initdata struct ip6addrlbl_init_table
 	int prefixlen;
 	u32 label;
 } ip6addrlbl_init_table[] = {
+#ifdef CONFIG_SNSC_IPV6_UPDATE_ADDR_LABEL_RFC3484 
+/*
+ * IPV6 address label for IPV6 source address selection table (RFC3484)
+ * 
+ * prefix ::1/128 label 0 
+ * prefix ::/96 label 10 
+ * prefix ::ffff:0.0.0.0/96 label 3 
+ * prefix 2001::/32 label 5 
+ * prefix 3ffe::/16 label 12 
+ * prefix fec0::/16 label 11 
+ * prefix 2002::/16 label 4 
+ * prefix fc00::/7 label 1 
+ * prefix ::/0 label 2 
+ */
+    { /* ::1/128 */
+        .prefix = &in6addr_loopback,
+        .prefixlen = 128,
+        .label = 0,
+    },{ /* fc00::/7 */
+        .prefix = &(struct in6_addr){{{ 0xfc }}},
+        .prefixlen = 7,
+        .label = 1,
+    },{   /* ::/0 */
+        .prefix = &in6addr_any,
+        .label = 2,
+    },{ /* ::ffff:0:0 */
+        .prefix = &(struct in6_addr){{{ [10] = 0xff, [11] = 0xff }}},
+        .prefixlen = 96,
+        .label = 3,
+    },{ /* 2002::/16 */
+        .prefix = &(struct in6_addr){{{ 0x20, 0x02 }}},
+        .prefixlen = 16,
+        .label = 4,
+    },{ /* 2001::/32 */
+        .prefix = &(struct in6_addr){{{ 0x20, 0x01 }}},
+        .prefixlen = 32,
+        .label = 5,
+    },{ /* ::/96 */
+        .prefix = &in6addr_any,
+        .prefixlen = 96,
+        .label = 10,
+    },{ /* fec0::/16 */
+        .prefix = &(struct in6_addr){{{ 0xfe, 0xc0 }}},
+        .prefixlen = 16,
+        .label = 11,
+    },{ /* 3ffe::/16 */
+        .prefix = &(struct in6_addr){{{ 0x3f, 0xfe }}},
+        .prefixlen = 16,
+        .label = 12,
+	}
+#else
 	{	/* ::/0 */
 		.prefix = &in6addr_any,
 		.label = 1,
@@ -113,6 +165,7 @@ static const __net_initdata struct ip6addrlbl_init_table
 		.prefixlen = 128,
 		.label = 0,
 	}
+#endif
 };
 
 /* Object management */
@@ -592,8 +645,11 @@ out:
 
 void __init ipv6_addr_label_rtnl_register(void)
 {
-	__rtnl_register(PF_INET6, RTM_NEWADDRLABEL, ip6addrlbl_newdel, NULL);
-	__rtnl_register(PF_INET6, RTM_DELADDRLABEL, ip6addrlbl_newdel, NULL);
-	__rtnl_register(PF_INET6, RTM_GETADDRLABEL, ip6addrlbl_get, ip6addrlbl_dump);
+	__rtnl_register(PF_INET6, RTM_NEWADDRLABEL, ip6addrlbl_newdel,
+			NULL, NULL);
+	__rtnl_register(PF_INET6, RTM_DELADDRLABEL, ip6addrlbl_newdel,
+			NULL, NULL);
+	__rtnl_register(PF_INET6, RTM_GETADDRLABEL, ip6addrlbl_get,
+			ip6addrlbl_dump, NULL);
 }
 

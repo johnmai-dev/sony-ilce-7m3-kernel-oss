@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 /*
  *  linux/mm/memory_hotplug.c
  *
@@ -29,12 +30,19 @@
 #include <linux/suspend.h>
 #include <linux/mm_inline.h>
 #include <linux/firmware-map.h>
+#ifdef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+#include <linux/freezer.h>
+#endif
 
 #include <asm/tlbflush.h>
 
 #include "internal.h"
 
 DEFINE_MUTEX(mem_hotplug_mutex);
+
+#ifdef CONFIG_SNSC_PGSCAN
+extern void show_pgscan(unsigned long, unsigned long);
+#endif
 
 void lock_memory_hotplug(void)
 {
@@ -50,6 +58,12 @@ void unlock_memory_hotplug(void)
 	mutex_unlock(&mem_hotplug_mutex);
 }
 
+
+#ifndef CONFIG_SNSC_HOTREMOVE_RETRY_DELAY
+#define CONFIG_SNSC_HOTREMOVE_RETRY_DELAY 40
+#endif
+
+#define MEMPLUG_HOTREMOVE_RETRY_DELAY CONFIG_SNSC_HOTREMOVE_RETRY_DELAY
 
 /* add this memory to iomem resource */
 static struct resource *register_memory_resource(u64 start, u64 size)
@@ -116,9 +130,6 @@ static void register_page_bootmem_info_section(unsigned long start_pfn)
 	struct mem_section *ms;
 	struct page *page, *memmap;
 
-	if (!pfn_valid(start_pfn))
-		return;
-
 	section_nr = pfn_to_section_nr(start_pfn);
 	ms = __nr_to_section(section_nr);
 
@@ -177,9 +188,16 @@ void register_page_bootmem_info_node(struct pglist_data *pgdat)
 	end_pfn = pfn + pgdat->node_spanned_pages;
 
 	/* register_section info */
-	for (; pfn < end_pfn; pfn += PAGES_PER_SECTION)
-		register_page_bootmem_info_section(pfn);
-
+	for (; pfn < end_pfn; pfn += PAGES_PER_SECTION) {
+		/*
+		 * Some platforms can assign the same pfn to multiple nodes - on
+		 * node0 as well as nodeN.  To avoid registering a pfn against
+		 * multiple nodes we check that this pfn does not already
+		 * reside in some other node.
+		 */
+		if (pfn_valid(pfn) && (pfn_to_nid(pfn) == node))
+			register_page_bootmem_info_section(pfn);
+	}
 }
 #endif /* !CONFIG_SPARSEMEM_VMEMMAP */
 
@@ -292,6 +310,11 @@ static int __remove_section(struct zone *zone, struct mem_section *ms)
 }
 #endif
 
+#ifdef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
+void *section_group_memmap;
+int secgrp_memmap_start_sec_nr;
+#endif
+
 /*
  * Reasonably generic function for adding memory.  It is
  * expected that archs that support memory hotplug will
@@ -304,10 +327,62 @@ int __ref __add_pages(int nid, struct zone *zone, unsigned long phys_start_pfn,
 	unsigned long i;
 	int err = 0;
 	int start_sec, end_sec;
+#ifdef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
+	struct page *page;
+	unsigned long page_addr;
+	unsigned long memmap_size = sizeof(struct page) * nr_pages;
+	int order = get_order(memmap_size);
+#endif
 	/* during initialize mem_map, align hot-added range to section */
 	start_sec = pfn_to_section_nr(phys_start_pfn);
 	end_sec = pfn_to_section_nr(phys_start_pfn + nr_pages - 1);
+#ifdef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
+	page = alloc_pages(GFP_KERNEL|__GFP_NOWARN, order);
+	if (page == NULL)
+		panic("Not enough memory for memmap[].\n");
 
+	/*
+	 * Free unused pages.
+	 *
+	 * We use alloc_pages() to alloc memmap. This may lead to large
+	 * memory waste if memmap's size is not power of 2.
+	 *
+	 * eg. On ARM, for 64M memory, with CONFIG_SNSC_SECTION_NR_OUT_OF_PAGE_FLAG==y (sizeof(struct page) == 36)
+	 *
+	 *   number of pages = 64M / 4K = 16K
+	 *   memmap_size = 16K * 36 = 576K
+	 *   alloc_pages() will get us 1M. Nearly 500K is wasted.
+	 *
+	 * Use the following dirty trick to free unused pages.
+	 */
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	/*
+	 * This free action should not be tracked by pageacct.
+	 */
+	{
+		extern int is_free_initmem_running;
+		is_free_initmem_running = 1;
+	}
+#endif
+	for ( page_addr = ((unsigned long)page_address(page) + memmap_size + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+	      page_addr < (unsigned long)page_address(page) + (1 << order) * PAGE_SIZE;
+	      page_addr += PAGE_SIZE ) {
+		struct page *_page = virt_to_page((void *)page_addr);
+		ClearPageReserved(_page);
+		init_page_count(_page);
+		free_page(page_addr);
+	}
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	{
+		extern int is_free_initmem_running;
+		is_free_initmem_running = 0;
+	}
+#endif
+
+	section_group_memmap = page_address(page);
+	memset(section_group_memmap, 0, memmap_size);
+	secgrp_memmap_start_sec_nr = start_sec;
+#endif
 	for (i = start_sec; i <= end_sec; i++) {
 		err = __add_section(nid, zone, i << PFN_SECTION_SHIFT);
 
@@ -316,8 +391,12 @@ int __ref __add_pages(int nid, struct zone *zone, unsigned long phys_start_pfn,
 		 * check. see add_memory() => register_memory_resource()
 		 * Warning will be printed if there is collision.
 		 */
-		if (err && (err != -EEXIST))
+		if (err && (err != -EEXIST)){
+#ifdef CONFIG_SNSC_GATHER_MEMMAP_FOR_SECTIONS
+			__free_pages(page, order);
+#endif
 			break;
+		}
 		err = 0;
 	}
 
@@ -379,6 +458,10 @@ void online_page(struct page *page)
 	__free_page(page);
 }
 
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+extern int is_ext_reserved_area(unsigned long phys);
+#endif
+
 static int online_pages_range(unsigned long start_pfn, unsigned long nr_pages,
 			void *arg)
 {
@@ -387,6 +470,10 @@ static int online_pages_range(unsigned long start_pfn, unsigned long nr_pages,
 	struct page *page;
 	if (PageReserved(pfn_to_page(start_pfn)))
 		for (i = 0; i < nr_pages; i++) {
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+			if (is_ext_reserved_area((start_pfn + i) << PAGE_SHIFT))
+				continue;
+#endif
 			page = pfn_to_page(start_pfn + i);
 			online_page(page);
 			onlined_pages++;
@@ -395,6 +482,7 @@ static int online_pages_range(unsigned long start_pfn, unsigned long nr_pages,
 	return 0;
 }
 
+extern void set_range_migratetype(unsigned long , unsigned long, int);
 
 int __ref online_pages(unsigned long pfn, unsigned long nr_pages)
 {
@@ -404,6 +492,8 @@ int __ref online_pages(unsigned long pfn, unsigned long nr_pages)
 	int nid;
 	int ret;
 	struct memory_notify arg;
+	pg_data_t *pgdat;
+	const struct cpumask *mask;
 
 	lock_memory_hotplug();
 	arg.start_pfn = pfn;
@@ -421,6 +511,22 @@ int __ref online_pages(unsigned long pfn, unsigned long nr_pages)
 		unlock_memory_hotplug();
 		return ret;
 	}
+
+	/*
+	 * Set all pageblock in the range to MIGRATE_MOVABLE.  This has
+	 * been done by __add_pages() when sections are hotplugged for
+	 * the first time. But the hotplugged section will be set to
+	 * MIGRATE_ISOLATE when hot removed. When the section is hotplugged
+	 * for the second time (by just "echo online > memoryxxx/state,
+	 * without "echo 0xXXXXXXX > probe"), __add_pages() won't be
+	 * called. So we have to reset the section's migration type to
+	 * MIGRATE_MOVABLE, or else the section will be hotplugged to
+	 * ZONE_ISOLATION. This should be improved if physical memory
+	 * remove is well implemented in main line kernel (see
+	 * Documentation/memory-hotplug.txt).
+	 */
+	set_range_migratetype(pfn, pfn + nr_pages, MIGRATE_MOVABLE);
+
 	/*
 	 * This doesn't need a lock to do pfn_to_page().
 	 * The section can't be removed here because of the
@@ -440,19 +546,25 @@ int __ref online_pages(unsigned long pfn, unsigned long nr_pages)
 		online_pages_range);
 	if (ret) {
 		mutex_unlock(&zonelists_mutex);
-		printk(KERN_DEBUG "online_pages %lx at %lx failed\n",
+		MEMPLUG_ERR_PRINTK(KERN_ERR "online_pages %lu at 0x%lx failed\n",
 			nr_pages, pfn);
 		memory_notify(MEM_CANCEL_ONLINE, &arg);
 		unlock_memory_hotplug();
 		return ret;
 	}
 
+#ifdef CONFIG_SNSC_MEMPLUG
+ 	MEMPLUG_VERBOSE_PRINTK(KERN_INFO "Onlined pages %lu\n", onlined_pages);
+#endif
 	zone->present_pages += onlined_pages;
 	zone->zone_pgdat->node_present_pages += onlined_pages;
-	if (need_zonelists_rebuild)
-		build_all_zonelists(zone);
-	else
-		zone_pcp_update(zone);
+	if (onlined_pages) {
+		node_set_state(zone_to_nid(zone), N_HIGH_MEMORY);
+		if (need_zonelists_rebuild)
+			build_all_zonelists(zone);
+		else
+			zone_pcp_update(zone);
+	}
 
 	mutex_unlock(&zonelists_mutex);
 
@@ -460,9 +572,12 @@ int __ref online_pages(unsigned long pfn, unsigned long nr_pages)
 
 	if (onlined_pages) {
 		kswapd_run(zone_to_nid(zone));
-		node_set_state(zone_to_nid(zone), N_HIGH_MEMORY);
+		pgdat = NODE_DATA(nid);
+		mask = cpumask_of_node(pgdat->node_id);
+		if (cpumask_any_and(cpu_online_mask, mask) < nr_cpu_ids)
+			if(pgdat->kswapd)
+				set_cpus_allowed_ptr(pgdat->kswapd, mask);
 	}
-
 	vm_total_pages = nr_free_pagecache_pages();
 
 	writeback_set_ratelimit();
@@ -567,6 +682,17 @@ int __ref add_memory(int nid, u64 start, u64 size)
 
 	/* we online node here. we can't roll back from here. */
 	node_set_online(nid);
+
+    /* Atleast building fallback zone list is required.
+	 * Note: We can not call build_all_zonelists() before
+	 * node_set_online() as this node would be ignored
+	 * by for_each_onine_node() loop in __build_all_zonelists().
+	 * Current fix in mainline kernel does not work for us because
+	 * it calls build_all_zonelists() in hotadd_new_pgdat()
+	 */
+	mutex_lock(&zonelists_mutex);
+	build_all_zonelists(NULL);
+	mutex_unlock(&zonelists_mutex);
 
 	if (new_pgdat) {
 		ret = register_one_node(nid);
@@ -695,20 +821,36 @@ hotremove_migrate_alloc(struct page *page, unsigned long private, int **x)
 	return alloc_page(GFP_HIGHUSER_MOVABLE);
 }
 
-#define NR_OFFLINE_AT_ONCE_PAGES	(256)
+static void count_file_and_anon(struct list_head *page_list, unsigned long * anon, unsigned long * file)
+{
+        struct page *page;
+        list_for_each_entry(page, page_list, lru) {
+		if(page_is_file_cache(page))
+			(*file)++;
+		else
+			(*anon)++;
+        }
+}
+
 static int
 do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 {
 	unsigned long pfn;
 	struct page *page;
-	int move_pages = NR_OFFLINE_AT_ONCE_PAGES;
 	int not_managed = 0;
 	int ret = 0;
 	LIST_HEAD(source);
 
-	for (pfn = start_pfn; pfn < end_pfn && move_pages > 0; pfn++) {
+#ifdef CONFIG_CGROUP_MEM_RES_CTLR
+	mutex_lock(&memcg_memplug_migration_mutex);
+#endif
+	for (pfn = start_pfn; pfn < end_pfn; pfn++) {
 		if (!pfn_valid(pfn))
 			continue;
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+		if (is_ext_reserved_area(pfn << PAGE_SHIFT))
+		    continue;
+#endif
 		page = pfn_to_page(pfn);
 		if (!get_page_unless_zero(page))
 			continue;
@@ -720,13 +862,12 @@ do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 		if (!ret) { /* Success */
 			put_page(page);
 			list_add_tail(&page->lru, &source);
-			move_pages--;
 			inc_zone_page_state(page, NR_ISOLATED_ANON +
 					    page_is_file_cache(page));
 
 		} else {
 #ifdef CONFIG_DEBUG_VM
-			printk(KERN_ALERT "removing pfn %lx from LRU failed\n",
+			printk(KERN_ALERT "removing pfn 0x%lx from LRU failed\n",
 			       pfn);
 			dump_page(page);
 #endif
@@ -736,8 +877,18 @@ do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 			if (page_count(page)) {
 				not_managed++;
 				ret = -EBUSY;
+				MEMPLUG_VERBOSE_PRINTK(KERN_WARNING "memplug INFO :"
+					"%s:%d: page frame [ 0x%lx ] not managed is %d,"
+					" ret is %d \n",__func__,__LINE__,
+					page_to_pfn(page),not_managed,ret);
 				break;
+			}else{
+				MEMPLUG_VERBOSE_PRINTK(KERN_WARNING "memplug INFO :"
+					"%s:%d: isolate lru failed but page frame "
+					"[ 0x%lx ] is managed, ret is %d \n",__func__,
+					__LINE__,page_to_pfn(page),ret);
 			}
+
 		}
 	}
 	if (!list_empty(&source)) {
@@ -745,13 +896,45 @@ do_migrate_range(unsigned long start_pfn, unsigned long end_pfn)
 			putback_lru_pages(&source);
 			goto out;
 		}
+
+#ifdef CONFIG_SNSC_RELEASE_ON_HOTREMOVE
+	{
+		struct scan_control sc = {
+			.gfp_mask = GFP_KERNEL,
+			.may_writepage = !laptop_mode,
+			.may_swap = 0,
+		};
+		struct zone * zone = page_zone(pfn_to_page(start_pfn));
+		unsigned long nr_anon_before = 0, nr_file_before = 0;
+		unsigned long nr_anon_after = 0, nr_file_after = 0;
+		sc.nr_scanned = 0;
+
+		set_reclaim_mode(DEF_PRIORITY, &sc, true);
+#ifdef CONFIG_KSWAPD_SHOULD_ONLY_WAIT_ON_IO_IF_THERE_IS_IO
+		sc.nr_io_pages = 0;
+#endif
+		count_file_and_anon(&source, &nr_anon_before, &nr_file_before);
+#ifdef CONFIG_SNSC_MM_WAIT_PAGEWRITEBACK
+		ret = shrink_page_list(&source, zone, &sc, DEF_PRIORITY);
+#else
+		ret = shrink_page_list(&source, zone, &sc);
+#endif
+		count_file_and_anon(&source, &nr_anon_after, &nr_file_after);
+
+		mod_zone_page_state(zone, NR_ISOLATED_ANON,  (nr_anon_after - nr_anon_before));
+		mod_zone_page_state(zone, NR_ISOLATED_FILE,  (nr_file_after - nr_file_before));
+	}
+#endif
 		/* this function returns # of failed pages */
 		ret = migrate_pages(&source, hotremove_migrate_alloc, 0,
-								true, true);
+							true, MIGRATE_SYNC);
 		if (ret)
 			putback_lru_pages(&source);
 	}
 out:
+#ifdef CONFIG_CGROUP_MEM_RES_CTLR
+	mutex_unlock(&memcg_memplug_migration_mutex);
+#endif
 	return ret;
 }
 
@@ -781,11 +964,15 @@ check_pages_isolated_cb(unsigned long start_pfn, unsigned long nr_pages,
 			void *data)
 {
 	int ret;
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	ret = test_pages_isolated(start_pfn, start_pfn + nr_pages, (unsigned long *)data);
+#else
 	long offlined = *(long *)data;
 	ret = test_pages_isolated(start_pfn, start_pfn + nr_pages);
 	offlined = nr_pages;
 	if (!ret)
 		*(long *)data += offlined;
+#endif
 	return ret;
 }
 
@@ -802,25 +989,179 @@ check_pages_isolated(unsigned long start_pfn, unsigned long end_pfn)
 	return offlined;
 }
 
+#ifndef CONFIG_SNSC_OOMK_ON_HOTREMOVE_FAILURE
+/*
+ * Return the number of available pages to page migration between start_pfn
+ * and end_pfn.
+ * It should include free pages and file backed page cache.
+ */
+unsigned long
+available_pages_in_range(unsigned long start_pfn, unsigned long end_pfn)
+{
+	struct page *page;
+	int free = 0;
+	for (; start_pfn < end_pfn; start_pfn ++) {
+		/*
+		 * When memory are specified with holes in one zone,
+		 * such as "mem=16M@0x00000000 mem=16M@0x02000000", we have
+		 * to skip those holes.
+		 */
+		if (!pfn_valid(start_pfn))
+		    continue;
+
+		page =  pfn_to_page(start_pfn);
+		if ((page_count(page) == 0 /* free pages */
+		     || (page_count(page) > 0
+			 && page->mapping != NULL
+			 && !((unsigned long)page->mapping &
+			      PAGE_MAPPING_ANON)
+			 && !PageSwapBacked(page))) /* file backed page cache */
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+		    && !is_ext_reserved_area(start_pfn << PAGE_SHIFT) /* not in reserved area */
+#endif
+		    && get_pageblock_flags(page) != MIGRATE_ISOLATE)  { /* not isolated */
+
+			free ++;
+		}
+	}
+	return free;
+}
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+extern struct zonelist *policy_zonelist(gfp_t gfp, struct mempolicy *policy, int nd);
+static struct zonelist *get_zonelist(void)
+{
+	/* This gfp_mask should be the same as the one used in
+	 * hotremove_migrate_alloc()*/
+	gfp_t gfp_mask = GFP_HIGHUSER_MOVABLE;
+	struct mempolicy *pol = current->mempolicy;
+	return policy_zonelist(gfp_mask, pol, numa_node_id());
+}
+
+static int enough_mem_for_page_offlining(unsigned long start_pfn,
+				  unsigned long end_pfn)
+{
+	int total_avail = 0, local_avail = -1, local_busy, left_avail = 0, tmp;
+	int local_included = 0;
+	int i;
+	struct zone *z;
+	struct zonelist *zlist = get_zonelist();
+
+	for (i=0; zlist->_zonerefs[i].zone != NULL; i++) {
+		z = zlist->_zonerefs[i].zone;
+
+		/* Page range that we want to offline is included in one of
+		 * the zone which pages will be migrated to. */
+		if (start_pfn >= z->zone_start_pfn && end_pfn <= z->zone_start_pfn + z->spanned_pages)
+			local_included = 1;
+
+		tmp = available_pages_in_range(z->zone_start_pfn, z->zone_start_pfn + z->spanned_pages);
+
+		if (tmp < 0)
+			tmp = 0;
+		total_avail += tmp;
+	}
+
+#define K(x) ((x) << (PAGE_SHIFT - 10))
+	local_avail = available_pages_in_range(start_pfn, end_pfn);
+	local_busy = end_pfn - start_pfn - local_avail;
+
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "total_avail: %dKB\n", K(total_avail));
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "local_avail: %dKB\n", K(local_avail));
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "local_busy: %dKB\n", K(local_busy));
+#undef K
+
+	if (local_included == 1) {
+		left_avail = total_avail - local_avail;
+	} else {
+		left_avail = total_avail;
+	}
+
+	if (left_avail < 0)
+		left_avail = 0;
+	if (left_avail < local_busy)
+		return 0;
+	return 1;
+}
+
+#else
+
+int enough_mem_for_page_offlining(unsigned long start_pfn,
+				  unsigned long end_pfn)
+{
+	struct sysinfo i;
+	unsigned long total_avail, local_avail, local_busy, left_avail;
+	long cached;
+	si_meminfo(&i);
+	si_swapinfo(&i);
+
+	cached = global_page_state(NR_FILE_PAGES) -
+			total_swapcache_pages - i.bufferram;
+	if (cached < 0)
+		cached = 0;
+
+	total_avail = i.freeram + cached; /* total available page */
+	local_avail = available_pages_in_range(start_pfn, end_pfn); /* available pages in specified range */
+
+	local_busy = end_pfn - start_pfn - local_avail; /* busy pages in
+							   specified range */
+
+	left_avail = total_avail - local_avail; /* available pages out
+						     side of the specified range */
+#define K(x) ((x) << (PAGE_SHIFT - 10))
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "total_avail: %luKB\n", K(total_avail));
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "local_avail: %luKB\n", K(local_avail));
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "local_busy: %luKB\n", K(local_busy));
+	MEMPLUG_VERBOSE_PRINTK(KERN_DEBUG "left_avail: %luKB\n", K(left_avail));
+#undef K
+	if (left_avail < 0)
+		left_avail = 0;
+	if (left_avail < local_busy)
+		return 0;
+	return 1;
+}
+#endif /* CONFIG_SNSC_USE_NODE_ORDER */
+#endif /* !CONFIG_SNSC_OOMK_ON_HOTREMOVE_FAILURE */
+
 static int __ref offline_pages(unsigned long start_pfn,
 		  unsigned long end_pfn, unsigned long timeout)
 {
 	unsigned long pfn, nr_pages, expire;
 	long offlined_pages;
-	int ret, drain, retry_max, node;
+	int ret, retry_max, retry_timeout, retry_isolation_max, retry_isolation_timeout, node;
 	struct zone *zone;
 	struct memory_notify arg;
 
 	BUG_ON(start_pfn >= end_pfn);
 	/* at least, alignment against pageblock is necessary */
-	if (!IS_ALIGNED(start_pfn, pageblock_nr_pages))
+	if (!IS_ALIGNED(start_pfn, pageblock_nr_pages)){
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: start_pfn: 0x%lx not aligned with pageblock boundary.\n",
+		       start_pfn);
 		return -EINVAL;
-	if (!IS_ALIGNED(end_pfn, pageblock_nr_pages))
+	}
+	if (!IS_ALIGNED(end_pfn, pageblock_nr_pages)){
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: end_pfn: 0x%lx not aligned with pageblock boundary.\n",
+		       end_pfn);
 		return -EINVAL;
+	}
+
+#ifndef CONFIG_SNSC_OOMK_ON_HOTREMOVE_FAILURE
+	/* If CONFIG_SNSC_OOMK_ON_HOTREMOVE_FAILURE is set, do nothing,
+	 * just leave the handling to page migration. If memory is not
+	 * enough, oom-killer will be invoded then.*/
+	if (!enough_mem_for_page_offlining(start_pfn, end_pfn)) {
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: no enough memory"
+		       "left for performing the page offlining operation.\n");
+		return -ENOMEM;
+	}
+#endif
 	/* This makes hotplug much easier...and readable.
 	   we assume this for now. .*/
-	if (!test_pages_in_a_zone(start_pfn, end_pfn))
+	if (!test_pages_in_a_zone(start_pfn, end_pfn)){
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: pfns between 0x%lx and 0x%lx are not in the same zone.\n",
+		       start_pfn, end_pfn);
 		return -EINVAL;
+	}
 
 	lock_memory_hotplug();
 
@@ -830,8 +1171,10 @@ static int __ref offline_pages(unsigned long start_pfn,
 
 	/* set above range as isolated */
 	ret = start_isolate_page_range(start_pfn, end_pfn);
-	if (ret)
-		goto out;
+	if (ret) {
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: not all pfns between 0x%lx and 0x%lx can be isolated.\n",
+		       start_pfn, end_pfn);
+	}
 
 	arg.start_pfn = start_pfn;
 	arg.nr_pages = nr_pages;
@@ -846,50 +1189,117 @@ static int __ref offline_pages(unsigned long start_pfn,
 
 	pfn = start_pfn;
 	expire = jiffies + timeout;
-	drain = 0;
+ 	retry_isolation_max = 5;
+ 	retry_isolation_timeout = 0;
+repeat_isolation:
 	retry_max = 5;
+	retry_timeout = 0;
 repeat:
 	/* start memory hot removal */
 	ret = -EAGAIN;
-	if (time_after(jiffies, expire))
+	if (time_after(jiffies, expire)){
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: timeout.\n");
 		goto failed_removal;
-	ret = -EINTR;
-	if (signal_pending(current))
-		goto failed_removal;
-	ret = 0;
-	if (drain) {
-		lru_add_drain_all();
-		cond_resched();
-		drain_all_pages();
 	}
+	ret = -EINTR;
+	if (signal_pending(current)){
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: interrupted by user.\n");
+		goto failed_removal;
+	}
+	ret = 0;
+
+#ifdef CONFIG_SMP
+	/* drain all zone's lru pagevec, this is asyncronous... */
+	lru_add_drain_all();
+#else
+	lru_add_drain();
+#endif
+	flush_scheduled_work();
+	drain_all_pages();
 
 	pfn = scan_lru_pages(start_pfn, end_pfn);
 	if (pfn) { /* We have page on LRU */
 		ret = do_migrate_range(pfn, end_pfn);
 		if (!ret) {
-			drain = 1;
 			goto repeat;
 		} else {
-			if (ret < 0)
-				if (--retry_max == 0)
+			MEMPLUG_ERR_PRINTK(KERN_ERR "memplug INFO:%s:%d:"
+				" do_migrate_range() could not migrate pfn between"
+				" 0x%lx and 0x%lx , retry_max is %d, ret is %d \n"
+				,__func__,__LINE__,pfn,end_pfn,retry_max,ret);
+
+			if (ret < 0) {
+				/* ret < 0 mostly means page not yet in LRU */
+				if (ret == -ENOMEM) {
+					MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: "
+					       "memory allocation failed when migrating pages.\n");
 					goto failed_removal;
-			yield();
-			drain = 1;
+				}
+				if (--retry_max == 0) {
+					MEMPLUG_ERR_PRINTK(KERN_ERR "memplug INFO:%s:%d:"
+						" max retry reached : do_migrate_range() could not"
+						" migrate pfn between 0x%lx and 0x%lx , repeat is %d,"
+						" ret is %d \n",__func__,__LINE__,pfn,end_pfn,retry_max,ret);
+					MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: max retry reached.\n");
+					goto failed_removal;
+				}
+
+				/* Betters our chances to find the page in LRU
+				 * in the next iteration. Trade-off with performance.
+				 * (yield() will not work if our priority is more)
+				 */
+				retry_timeout += MEMPLUG_HOTREMOVE_RETRY_DELAY;
+				schedule_timeout_interruptible(msecs_to_jiffies(retry_timeout));
+			}else
+				/* Means could not migrate temprorarily,
+				 * but scheduling out may be unnecessarily costly in this case */
+				yield();
+
 			goto repeat;
 		}
 	}
+#ifndef CONFIG_SMP
 	/* drain all zone's lru pagevec, this is asyncronous... */
 	lru_add_drain_all();
-	yield();
+#endif
 	/* drain pcp pages , this is synchrouns. */
 	drain_all_pages();
 	/* check again */
 	offlined_pages = check_pages_isolated(start_pfn, end_pfn);
 	if (offlined_pages < 0) {
+  		MEMPLUG_ERR_PRINTK(KERN_ERR "memplug INFO:%s:%d: "
+			"check_pages_isolated() returned negetive, range is"
+			" 0x%lx and 0x%lx , retry_max is %d, offlined_pages is"
+			" %ld, retry_isolation_max is %d \n",__func__,
+			__LINE__,start_pfn,end_pfn,retry_max,offlined_pages,
+			retry_isolation_max);
+
+		if(retry_isolation_max-- > 0){
+			retry_isolation_timeout += MEMPLUG_HOTREMOVE_RETRY_DELAY;
+			schedule_timeout_interruptible(msecs_to_jiffies(retry_isolation_timeout));
+			if(retry_isolation_max == 4)
+				goto repeat_isolation;
+			goto repeat;
+		}
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memplug INFO:%s:%d: "
+			"check_pages_isolated() failed, range is 0x%lx and "
+			"0x%lx , retry_max is %d, offlined_pages is %ld,"
+			"retry_isolation_max is %d \n",__func__,__LINE__,
+			start_pfn,end_pfn,retry_max,offlined_pages,
+			retry_isolation_max);
+		MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining: page isolation check failed.\n");
 		ret = -EBUSY;
 		goto failed_removal;
 	}
-	printk(KERN_INFO "Offlined Pages %ld\n", offlined_pages);
+	MEMPLUG_VERBOSE_PRINTK(KERN_INFO "Offlined Pages %ld\n", offlined_pages);
+
+	/*
+	 * Currently vmstat updates are cached in per cpu data
+	 * structure to optimize performance, so flush out the updates
+	 * from per cpu cache to zone vm stat.
+	 */
+	vmstat_update_all();
+
 	/* Ok, all of our target is islaoted.
 	   We cannot do rollback at this point. */
 	offline_isolated_pages(start_pfn, end_pfn);
@@ -899,12 +1309,21 @@ repeat:
 	zone->present_pages -= offlined_pages;
 	zone->zone_pgdat->node_present_pages -= offlined_pages;
 	totalram_pages -= offlined_pages;
+	zone_pcp_update(zone);
 
 	init_per_zone_wmark_min();
 
 	if (!node_present_pages(node)) {
+		node_set_offline(node);
 		node_clear_state(node, N_HIGH_MEMORY);
+
+/* If kswapd is frozen, thaw it */
+#ifdef CONFIG_SNSC_FREEZE_PROCESSES_BEFORE_HOTREMOVE
+		if (NODE_DATA(node)->kswapd && frozen(NODE_DATA(node)->kswapd))
+			thaw_process(NODE_DATA(node)->kswapd);
+#endif
 		kswapd_stop(node);
+		NODE_DATA(node)->kswapd = NULL;
 	}
 
 	vm_total_pages = nr_free_pagecache_pages();
@@ -915,13 +1334,15 @@ repeat:
 	return 0;
 
 failed_removal:
-	printk(KERN_INFO "memory offlining %lx to %lx failed\n",
+	MEMPLUG_ERR_PRINTK(KERN_ERR "memory offlining 0x%lx to 0x%lx failed\n",
 		start_pfn, end_pfn);
+#ifdef CONFIG_SNSC_PGSCAN
+	show_pgscan(start_pfn, end_pfn);
+#endif
 	memory_notify(MEM_CANCEL_OFFLINE, &arg);
 	/* pushback to free area */
 	undo_isolate_page_range(start_pfn, end_pfn);
 
-out:
 	unlock_memory_hotplug();
 	return ret;
 }

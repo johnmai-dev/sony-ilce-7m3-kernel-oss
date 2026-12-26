@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *	iovec manipulation routines.
  *
@@ -48,7 +49,8 @@ int verify_iovec(struct msghdr *m, struct iovec *iov, struct sockaddr *address, 
 			if (err < 0)
 				return err;
 		}
-		m->msg_name = address;
+		if (m->msg_name)
+			m->msg_name = address;
 	} else {
 		m->msg_name = NULL;
 	}

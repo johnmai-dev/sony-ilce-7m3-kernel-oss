@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  mrst_max3110.c - spi uart protocol driver for Maxim 3110
  *

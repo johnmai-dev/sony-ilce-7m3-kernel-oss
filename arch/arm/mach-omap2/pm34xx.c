@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  * OMAP3 Power Management Routines
  *
@@ -30,6 +31,8 @@
 #include <linux/slab.h>
 #include <linux/console.h>
 #include <trace/events/power.h>
+
+#include <asm/suspend.h>
 
 #include <plat/sram.h>
 #include "clockdomain.h"

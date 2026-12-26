@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/include/asm/setup.h
  *
@@ -16,7 +17,19 @@
 
 #include <linux/types.h>
 
+#ifdef __KERNEL__
+#ifdef CONFIG_SNSC_4K_KERNEL_COMMAND_LINE
+#define COMMAND_LINE_SIZE 4096
+#else
 #define COMMAND_LINE_SIZE 1024
+#endif /* CONFIG_SNSC_4K_KERNEL_COMMAND_LINE */
+#else
+/*
+ * No kernel config option should be left in kernel header files that are
+ * to be released to userland. So make the userland verion's size fixed.
+ */
+#define COMMAND_LINE_SIZE 4096
+#endif /* __KERNEL__ */
 
 /* The list ends with an ATAG_NONE node. */
 #define ATAG_NONE	0x00000000
@@ -143,6 +156,15 @@ struct tag_memclk {
 	__u32 fmemclk;
 };
 
+/* SNSC NBLArgs */
+#define ATAG_SNSC_NBLARGS	0x534e0002
+
+struct tag_snsc_nblargs {
+	__u32 len;
+	__u32 addr;
+	__u32 nbl_offset;
+};
+
 struct tag {
 	struct tag_header hdr;
 	union {
@@ -165,6 +187,11 @@ struct tag {
 		 * DC21285 specific
 		 */
 		struct tag_memclk	memclk;
+
+		/*
+		 * SNSC NBLArgs
+		 */
+		struct tag_snsc_nblargs	snsc_nblargs;
 	} u;
 };
 
@@ -187,7 +214,7 @@ struct tagtable {
 
 #define __tag __used __attribute__((__section__(".taglist.init")))
 #define __tagtable(tag, fn) \
-static struct tagtable __tagtable_##fn __tag = { tag, fn }
+static const struct tagtable __tagtable_##fn __tag = { tag, fn }
 
 /*
  * Memory map description
@@ -197,7 +224,8 @@ static struct tagtable __tagtable_##fn __tag = { tag, fn }
 struct membank {
 	phys_addr_t start;
 	unsigned long size;
-	unsigned int highmem;
+	unsigned short node;
+	unsigned short highmem;
 };
 
 struct meminfo {
@@ -207,8 +235,9 @@ struct meminfo {
 
 extern struct meminfo meminfo;
 
-#define for_each_bank(iter,mi)				\
-	for (iter = 0; iter < (mi)->nr_banks; iter++)
+#define for_each_nodebank(iter,mi,no)			\
+	for (iter = 0; iter < (mi)->nr_banks; iter++)	\
+		if ((mi)->bank[iter].node == no)
 
 #define bank_pfn_start(bank)	__phys_to_pfn((bank)->start)
 #define bank_pfn_end(bank)	__phys_to_pfn((bank)->start + (bank)->size)
@@ -217,7 +246,11 @@ extern struct meminfo meminfo;
 #define bank_phys_end(bank)	((bank)->start + (bank)->size)
 #define bank_phys_size(bank)	(bank)->size
 
+#ifdef CONFIG_SNSC_MEMPLUG
+extern int __init arm_add_memory(phys_addr_t start, unsigned long size, unsigned long nid);
+#else
 extern int arm_add_memory(phys_addr_t start, unsigned long size);
+#endif
 extern void early_print(const char *str, ...);
 extern void dump_machine_table(void);
 

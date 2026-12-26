@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  linux/init/main.c
  *
@@ -67,7 +68,11 @@
 #include <linux/sfi.h>
 #include <linux/shmem_fs.h>
 #include <linux/slab.h>
+#ifdef CONFIG_SNSC_FREE_MEM_MEASUREMENT
+#include <linux/swap.h>
+#endif
 #include <linux/perf_event.h>
+#include <linux/posix-timers.h>
 
 #include <asm/io.h>
 #include <asm/bugs.h>
@@ -77,6 +82,10 @@
 
 #ifdef CONFIG_X86_LOCAL_APIC
 #include <asm/smp.h>
+#endif
+
+#ifdef CONFIG_DEBUG_LL
+extern void printascii(const char *string);
 #endif
 
 static int kernel_init(void *);
@@ -96,6 +105,11 @@ static inline void mark_rodata_ro(void) { }
 extern void tc_init(void);
 #endif
 
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+extern void nodeorder_init(void);
+extern void nodeorder_make_zonelists(void);
+#endif
+
 /*
  * Debug helper: via this flag we know that we are in 'early bootup code'
  * where only the boot processor is running with IRQ disabled.  This means
@@ -108,6 +122,17 @@ bool early_boot_irqs_disabled __read_mostly;
 enum system_states system_state __read_mostly;
 EXPORT_SYMBOL(system_state);
 
+#include <linux/snsc_boot_time.h>
+#ifdef CONFIG_SNSC_PMMEM
+#include <linux/snsc_pmmem.h>
+#endif
+#ifdef CONFIG_SNSC_SSBOOT
+#include <linux/ssboot.h>
+#endif
+
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+int mem_init_state = 0;
+#endif
 /*
  * Boot command-line arguments
  */
@@ -367,9 +392,7 @@ static noinline void __init_refok rest_init(void)
 	 * at least once to get things moving:
 	 */
 	init_idle_bootup_task(current);
-	preempt_enable_no_resched();
-	schedule();
-	preempt_disable();
+	schedule_preempt_disabled();
 
 	/* Call into cpu_idle with preempt disabled */
 	cpu_idle();
@@ -445,6 +468,7 @@ static void __init mm_init(void)
 	 * page_cgroup requires countinous pages as memmap
 	 * and it's bigger than MAX_ORDER unless SPARSEMEM.
 	 */
+	BOOT_TIME_ADD1("mem_init()");
 	page_cgroup_init_flatmem();
 	mem_init();
 	kmem_cache_init();
@@ -485,18 +509,43 @@ asmlinkage void __init start_kernel(void)
 	boot_cpu_init();
 	page_address_init();
 	printk(KERN_NOTICE "%s", linux_banner);
+#if defined(CONFIG_DEBUG_LL)
+	printascii("setup_arch\n");
+#endif
 	setup_arch(&command_line);
+#if defined(CONFIG_DEBUG_LL)
+	printascii("mm_init_owner\n");
+#endif
 	mm_init_owner(&init_mm, &init_task);
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
 	setup_nr_cpu_ids();
 	setup_per_cpu_areas();
+	softirq_early_init();
+#ifdef CONFIG_SNSC_PMMEM
+	pmmem_init();
+#endif
+#ifdef CONFIG_SNSC_SSBOOT
+	ssboot_init();
+#endif
 	smp_prepare_boot_cpu();	/* arch-specific boot-cpu hooks */
 
+#if defined(CONFIG_DEBUG_LL)
+	printascii("build_all_zonelists\n");
+#endif
 	build_all_zonelists(NULL);
+#if defined(CONFIG_DEBUG_LL)
+	printascii("page_alloc_init\n");
+#endif
 	page_alloc_init();
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	nodeorder_init();
+#endif
 
 	printk(KERN_NOTICE "Kernel command line: %s\n", boot_command_line);
+#if defined(CONFIG_DEBUG_LL)
+	printascii("parse_early_param\n");
+#endif
 	parse_early_param();
 	parse_args("Booting kernel", static_command_line, __start___param,
 		   __stop___param - __start___param,
@@ -507,10 +556,14 @@ asmlinkage void __init start_kernel(void)
 	 */
 	setup_log_buf(0);
 	pidhash_init();
+	BOOT_TIME_ADD1("vfs_caches_init_early()");
 	vfs_caches_init_early();
 	sort_main_extable();
 	trap_init();
 	mm_init();
+#ifdef CONFIG_SNSC_PAGES_ACCOUNTING
+	mem_init_state = 1;
+#endif
 
 	/*
 	 * Set up the scheduler prior starting any interrupts (such as the
@@ -540,17 +593,21 @@ asmlinkage void __init start_kernel(void)
 	hrtimers_init();
 	softirq_init();
 	timekeeping_init();
+	BOOT_TIME_ADD1("time_init()");
 	time_init();
+#if defined(CONFIG_DEBUG_LL)
+	printascii("profile_init\n");
+#endif
+	BOOT_TIME_ADD1("profile_init()");
 	profile_init();
+#ifndef CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION
 	call_function_init();
+#endif
 	if (!irqs_disabled())
 		printk(KERN_CRIT "start_kernel(): bug: interrupts were "
 				 "enabled early\n");
 	early_boot_irqs_disabled = false;
 	local_irq_enable();
-
-	/* Interrupts are enabled now so all GFP allocations are safe. */
-	gfp_allowed_mask = __GFP_BITS_MASK;
 
 	kmem_cache_init_late();
 
@@ -559,7 +616,14 @@ asmlinkage void __init start_kernel(void)
 	 * we've done PCI setups etc, and console_init() must be aware of
 	 * this. But we do want output early, in case something goes wrong.
 	 */
+#if defined(CONFIG_DEBUG_LL)
+	printascii("console_init\n");
+#endif
+        BOOT_TIME_ADD1("console_init()");
 	console_init();
+#if defined(CONFIG_DEBUG_LL)
+	printascii("console_init: done\n");
+#endif
 	if (panic_later)
 		panic(panic_later, panic_param);
 
@@ -570,6 +634,9 @@ asmlinkage void __init start_kernel(void)
 	 * to self-test [hard/soft]-irqs on/off lock inversion bugs
 	 * too:
 	 */
+#if defined(CONFIG_DEBUG_LL)
+	printascii("locking_selftest\n");
+#endif
 	locking_selftest();
 
 #ifdef CONFIG_BLK_DEV_INITRD
@@ -586,6 +653,9 @@ asmlinkage void __init start_kernel(void)
 	enable_debug_pagealloc();
 	debug_objects_mem_init();
 	kmemleak_init();
+#if defined(CONFIG_DEBUG_LL)
+	printascii("setup_per_cpu_pageset\n");
+#endif
 	setup_per_cpu_pageset();
 	numa_policy_init();
 	if (late_time_init)
@@ -600,6 +670,10 @@ asmlinkage void __init start_kernel(void)
 #endif
 	thread_info_cache_init();
 	cred_init();
+#if defined(CONFIG_DEBUG_LL)
+	printascii("fork_init\n");
+#endif
+	BOOT_TIME_ADD1("fork_init()");
 	fork_init(totalram_pages);
 	proc_caches_init();
 	buffer_init();
@@ -626,6 +700,10 @@ asmlinkage void __init start_kernel(void)
 	ftrace_init();
 
 	/* Do the rest non-__init'ed, we're now alive */
+#if defined(CONFIG_DEBUG_LL)
+	printascii("rest_init\n");
+#endif
+        BOOT_TIME_ADD1("rest_init()");
 	rest_init();
 }
 
@@ -700,8 +778,10 @@ static void __init do_initcalls(void)
 {
 	initcall_t *fn;
 
+	BOOT_TIME_ADD();
 	for (fn = __early_initcall_end; fn < __initcall_end; fn++)
 		do_one_initcall(*fn);
+	BOOT_TIME_ADD1("do_initcalls() end\n");
 }
 
 /*
@@ -736,22 +816,73 @@ static void run_init_process(const char *init_filename)
 	kernel_execve(init_filename, argv_init, envp_init);
 }
 
+#ifdef CONFIG_SNSC_FREE_MEM_MEASUREMENT
+/* Code is taken from meminfo_read_proc() @ fs/proc/proc_misc.c. */
+static void show_free_mem(void)
+{
+	struct sysinfo i;
+	long cached;
+
+#define K(x) ((x) << (PAGE_SHIFT - 10))
+	si_meminfo(&i);
+	si_swapinfo(&i);
+
+	cached = global_page_state(NR_FILE_PAGES) -
+		total_swapcache_pages - i.bufferram;
+	if (cached < 0)
+		cached = 0;
+	printk("MemTotal:     %8lu kB\n"
+	       "MemFree:      %8lu kB\n"
+	       "Buffers:      %8lu kB\n"
+	       "Cached:       %8lu kB\n"
+	       "MemFree + Buffers/Cached: %8lu kB\n",
+	       K(i.totalram),
+	       K(i.freeram),
+	       K(i.bufferram),
+	       K(cached),
+	       K(i.freeram) + K(i.bufferram) + K(cached)
+		);
+}
+#endif
+
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+extern void add_sec_grp(void);
+#endif
+
 /* This is a non __init function. Force it to be noinline otherwise gcc
  * makes it inline to init() and it becomes part of init.text section
  */
 static noinline int init_post(void)
 {
 	/* need to finish all async __init code before freeing the memory */
+#if defined(CONFIG_DEBUG_LL)
+	printascii("init_post\n");
+#endif
 	async_synchronize_full();
+#ifndef CONFIG_SNSC_DEFERRED_INITCALLS
+	BOOT_TIME_ADD1("free_initmem()");
 	free_initmem();
+#endif
 	mark_rodata_ro();
 	system_state = SYSTEM_RUNNING;
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+	add_sec_grp();
+#endif
+
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	nodeorder_make_zonelists();
+#endif
+
+#ifdef CONFIG_SNSC_FREE_MEM_MEASUREMENT
+	show_free_mem();
+#endif
 	numa_default_policy();
 
 
 	current->signal->flags |= SIGNAL_UNKILLABLE;
 
 	if (ramdisk_execute_command) {
+		BOOT_TIME_ADD1("run_init_process()");
 		run_init_process(ramdisk_execute_command);
 		printk(KERN_WARNING "Failed to execute %s\n",
 				ramdisk_execute_command);
@@ -764,10 +895,12 @@ static noinline int init_post(void)
 	 * trying to recover a really broken machine.
 	 */
 	if (execute_command) {
+		BOOT_TIME_ADD1("run_init_process()");
 		run_init_process(execute_command);
 		printk(KERN_WARNING "Failed to execute %s.  Attempting "
 					"defaults...\n", execute_command);
 	}
+	BOOT_TIME_ADD1("run_init_process()");
 	run_init_process("/sbin/init");
 	run_init_process("/etc/init");
 	run_init_process("/bin/init");
@@ -775,14 +908,23 @@ static noinline int init_post(void)
 
 	panic("No init found.  Try passing init= option to kernel. "
 	      "See Linux Documentation/init.txt for guidance.");
+	return 0;
 }
 
 static int __init kernel_init(void * unused)
 {
+#if defined(CONFIG_DEBUG_LL)
+	printascii("kernel_init\n");
+#endif
 	/*
 	 * Wait until kthreadd is all set-up.
 	 */
+	BOOT_TIME_ADD1("init()");
 	wait_for_completion(&kthreadd_done);
+
+	/* Now the scheduler is fully set up and can do blocking allocations */
+	gfp_allowed_mask = __GFP_BITS_MASK;
+
 	/*
 	 * init can allocate pages on any node
 	 */
@@ -794,17 +936,35 @@ static int __init kernel_init(void * unused)
 
 	cad_pid = task_pid(current);
 
+#if defined(CONFIG_DEBUG_LL)
+	printascii("smp_prepare_cpus\n");
+#endif
 	smp_prepare_cpus(setup_max_cpus);
 
+#if defined(CONFIG_DEBUG_LL)
+	printascii("do_pre_smp_initcalls\n");
+#endif
 	do_pre_smp_initcalls();
+#if defined(CONFIG_DEBUG_LL)
+	printascii("do_pre_smp_initcalls: done\n");
+#endif
 	lockup_detector_init();
 
+#if defined(CONFIG_DEBUG_LL)
+	printascii("smp_init\n");
+#endif
 	smp_init();
 	sched_init_smp();
-
+#if defined(CONFIG_DEBUG_LL)
+	printascii("do_basic_setup\n");
+#endif
+	BOOT_TIME_ADD1("do_basic_setup()");
 	do_basic_setup();
 
 	/* Open the /dev/console on the rootfs, this should never fail */
+#if defined(CONFIG_DEBUG_LL)
+	printascii("sys_open /dev/console\n");
+#endif
 	if (sys_open((const char __user *) "/dev/console", O_RDWR, 0) < 0)
 		printk(KERN_WARNING "Warning: unable to open an initial console.\n");
 
@@ -818,8 +978,10 @@ static int __init kernel_init(void * unused)
 	if (!ramdisk_execute_command)
 		ramdisk_execute_command = "/init";
 
+        BOOT_TIME_ADD1("sys_access(\"/init\")");
 	if (sys_access((const char __user *) ramdisk_execute_command, 0) != 0) {
 		ramdisk_execute_command = NULL;
+		BOOT_TIME_ADD1("prepare_namespace()");
 		prepare_namespace();
 	}
 

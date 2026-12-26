@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 /*
  * drivers/base/memory.c - basic Memory class support
  *
@@ -38,7 +39,11 @@ static inline int base_memory_block_id(int section_nr)
 	return section_nr / sections_per_block;
 }
 
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+struct sysdev_class memory_sysdev_class = {
+#else
 static struct sysdev_class memory_sysdev_class = {
+#endif
 	.name = MEMORY_CLASS_NAME,
 };
 
@@ -88,6 +93,7 @@ void unregister_memory_isolate_notifier(struct notifier_block *nb)
 }
 EXPORT_SYMBOL(unregister_memory_isolate_notifier);
 
+#ifndef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
 /*
  * register_memory - Setup a sysfs device for a memory block
  */
@@ -113,25 +119,6 @@ unregister_memory(struct memory_block *memory)
 	sysdev_unregister(&memory->sysdev);
 }
 
-unsigned long __weak memory_block_size_bytes(void)
-{
-	return MIN_MEMORY_BLOCK_SIZE;
-}
-
-static unsigned long get_memory_block_size(void)
-{
-	unsigned long block_sz;
-
-	block_sz = memory_block_size_bytes();
-
-	/* Validate blk_sz is a power of 2 and not less than section size */
-	if ((block_sz & (block_sz - 1)) || (block_sz < MIN_MEMORY_BLOCK_SIZE)) {
-		WARN_ON(1);
-		block_sz = MIN_MEMORY_BLOCK_SIZE;
-	}
-
-	return block_sz;
-}
 
 /*
  * use this as the physical section index that this memsection
@@ -212,6 +199,27 @@ static ssize_t show_mem_state(struct sys_device *dev,
 
 	return len;
 }
+#endif /* CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS */
+
+unsigned long __weak memory_block_size_bytes(void)
+{
+	return MIN_MEMORY_BLOCK_SIZE;
+}
+
+static unsigned long get_memory_block_size(void)
+{
+	unsigned long block_sz;
+
+	block_sz = memory_block_size_bytes();
+
+	/* Validate blk_sz is a power of 2 and not less than section size */
+	if ((block_sz & (block_sz - 1)) || (block_sz < MIN_MEMORY_BLOCK_SIZE)) {
+		WARN_ON(1);
+		block_sz = MIN_MEMORY_BLOCK_SIZE;
+	}
+
+	return block_sz;
+}
 
 int memory_notify(unsigned long val, void *v)
 {
@@ -223,6 +231,43 @@ int memory_isolate_notify(unsigned long val, void *v)
 	return atomic_notifier_call_chain(&memory_isolate_chain, val, v);
 }
 
+#ifndef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+/*
+ * The probe routines leave the pages reserved, just as the bootmem code does.
+ * Make sure they're still that way.
+ */
+static bool pages_correctly_reserved(unsigned long start_pfn,
+					unsigned long nr_pages)
+{
+	int i, j;
+	struct page *page;
+	unsigned long pfn = start_pfn;
+
+	/*
+	 * memmap between sections is not contiguous except with
+	 * SPARSEMEM_VMEMMAP. We lookup the page once per section
+	 * and assume memmap is contiguous within each section
+	 */
+	for (i = 0; i < sections_per_block; i++, pfn += PAGES_PER_SECTION) {
+		if (WARN_ON_ONCE(!pfn_valid(pfn)))
+			return false;
+		page = pfn_to_page(pfn);
+
+		for (j = 0; j < PAGES_PER_SECTION; j++) {
+			if (PageReserved(page + j))
+				continue;
+
+			printk(KERN_WARNING "section number %ld page number %d "
+				"not reserved, was it already online?\n",
+				pfn_to_section_nr(pfn), j);
+
+			return false;
+		}
+	}
+
+	return true;
+}
+
 /*
  * MEMORY_HOTPLUG depends on SPARSEMEM in mm/Kconfig, so it is
  * OK to have direct references to sparsemem variables in here.
@@ -230,7 +275,6 @@ int memory_isolate_notify(unsigned long val, void *v)
 static int
 memory_block_action(unsigned long phys_index, unsigned long action)
 {
-	int i;
 	unsigned long start_pfn, start_paddr;
 	unsigned long nr_pages = PAGES_PER_SECTION * sections_per_block;
 	struct page *first_page;
@@ -238,26 +282,13 @@ memory_block_action(unsigned long phys_index, unsigned long action)
 
 	first_page = pfn_to_page(phys_index << PFN_SECTION_SHIFT);
 
-	/*
-	 * The probe routines leave the pages reserved, just
-	 * as the bootmem code does.  Make sure they're still
-	 * that way.
-	 */
-	if (action == MEM_ONLINE) {
-		for (i = 0; i < nr_pages; i++) {
-			if (PageReserved(first_page+i))
-				continue;
-
-			printk(KERN_WARNING "section number %ld page number %d "
-				"not reserved, was it already online?\n",
-				phys_index, i);
-			return -EBUSY;
-		}
-	}
-
 	switch (action) {
 		case MEM_ONLINE:
 			start_pfn = page_to_pfn(first_page);
+
+			if (!pages_correctly_reserved(start_pfn, nr_pages))
+				return -EBUSY;
+
 			ret = online_pages(start_pfn, nr_pages);
 			break;
 		case MEM_OFFLINE:
@@ -347,6 +378,7 @@ static SYSDEV_ATTR(removable, 0444, show_mem_removable, NULL);
 	sysdev_create_file(&mem->sysdev, &attr_##attr_name)
 #define mem_remove_simple_file(mem, attr_name)	\
 	sysdev_remove_file(&mem->sysdev, &attr_##attr_name)
+#endif
 
 /*
  * Block size attribute stuff
@@ -366,6 +398,7 @@ static int block_size_init(void)
 				&attr_block_size_bytes.attr);
 }
 
+#ifndef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
 /*
  * Some architectures will have custom drivers to do this, and
  * will not need to do it from userspace.  The fake hot-add code
@@ -673,3 +706,51 @@ out:
 		printk(KERN_ERR "%s() failed: %d\n", __func__, ret);
 	return ret;
 }
+#endif /* !CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS */
+
+
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+extern ssize_t print_secgrp_stat(struct class *class, struct class_attribute *attr, char *buf);
+static CLASS_ATTR(secgrp_stat, 0444, print_secgrp_stat, NULL);
+
+static int secgrp_stat_init(void)
+{
+	return sysfs_create_file(&memory_sysdev_class.kset.kobj,
+				&class_attr_secgrp_stat.attr);
+}
+#endif
+
+int __init memory_dev_init(void)
+{
+	int ret;
+
+	memory_sysdev_class.kset.uevent_ops = &memory_uevent_ops;
+	ret = sysdev_class_register(&memory_sysdev_class);
+	if (ret)
+		goto out;
+
+	ret = block_size_init();
+#ifdef CONFIG_SNSC_USE_NODE_ORDER
+	if (ret)
+		goto out;
+
+	ret = secgrp_stat_init();
+#endif
+out:
+	if (ret)
+		printk(KERN_ERR "%s() failed: %d\n", __FUNCTION__, ret);
+	return ret;
+}
+
+int register_new_memory(int nid, struct mem_section *section)
+{
+	return 0;
+}
+
+int unregister_memory_section(struct mem_section *section)
+{
+	return 0;
+}
+#endif /* CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS */
+

@@ -1,3 +1,4 @@
+/* 2010-02-25: File changed by Sony Corporation */
 /*
  * Copyright (C) 2002 Roman Zippel <zippel@linux-m68k.org>
  * Released under the terms of the GNU GPL v2.0.
@@ -182,7 +183,7 @@ static int conf_set_sym_val(struct symbol *sym, int def, int def_flags, char *p)
 int conf_read_simple(const char *name, int def)
 {
 	FILE *in = NULL;
-	char line[1024];
+	char line[4096];
 	char *p, *p2;
 	struct symbol *sym;
 	int i, def_flags;
@@ -733,7 +734,7 @@ static int conf_split_config(void)
 		strcpy(d, ".h");
 
 		/* Assume directory path already exists. */
-		fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
 		if (fd == -1) {
 			if (errno != ENOENT) {
 				res = 1;
@@ -746,14 +747,14 @@ static int conf_split_config(void)
 			d = path;
 			while ((d = strchr(d, '/'))) {
 				*d = 0;
-				if (stat(path, &sb) && mkdir(path, 0755)) {
+				if (stat(path, &sb) && mkdir(path, 0775)) {
 					res = 1;
 					goto out;
 				}
 				*d++ = '/';
 			}
 			/* Try it again. */
-			fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+			fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664);
 			if (fd == -1) {
 				res = 1;
 				break;

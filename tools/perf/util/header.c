@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 #define _FILE_OFFSET_BITS 64
 
 #include <sys/types.h>

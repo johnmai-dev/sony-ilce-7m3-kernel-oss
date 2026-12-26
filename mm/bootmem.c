@@ -1,3 +1,4 @@
+/* 2016-06-14: File changed by Sony Corporation */
 /*
  *  bootmem - A boot-time physical memory allocator and configurator
  *
@@ -15,6 +16,7 @@
 #include <linux/module.h>
 #include <linux/kmemleak.h>
 #include <linux/range.h>
+#include <linux/kallsyms.h>
 #include <linux/memblock.h>
 
 #include <asm/bug.h>
@@ -34,7 +36,11 @@ unsigned long max_low_pfn;
 unsigned long min_low_pfn;
 unsigned long max_pfn;
 
+#ifdef CONFIG_DISCONTIGMEM
+bootmem_data_t bootmem_node_data[MAX_NUMNODES];
+#else
 bootmem_data_t bootmem_node_data[MAX_NUMNODES] __initdata;
+#endif
 
 static struct list_head bdata_list __initdata = LIST_HEAD_INIT(bdata_list);
 
@@ -145,6 +151,48 @@ unsigned long __init init_bootmem(unsigned long start, unsigned long pages)
 	return init_bootmem_core(NODE_DATA(0)->bdata, start, 0, pages);
 }
 
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+struct reserved_mem reserved_mem[MAX_RESERVE_AREAS];
+unsigned long reserve_mem_nr_map;
+
+/*
+  return if the page@phys is in the reserved area list
+  @phys: physical address of the page
+*/
+int is_ext_reserved_area(unsigned long phys)
+{
+	int i;
+	for(i=0; i<reserve_mem_nr_map; i++){
+		if(phys >= reserved_mem[i].start
+		   && phys < (reserved_mem[i].start + reserved_mem[i].size))
+			return 1;
+	}
+
+	return 0;
+}
+
+unsigned long ext_reserved_size(unsigned long start_pfn, unsigned long end_pfn)
+{
+	int i;
+	unsigned long start = start_pfn << PAGE_SHIFT;
+	unsigned long end = end_pfn << PAGE_SHIFT;
+	unsigned long reserved, rs, re;
+
+	if (start_pfn >= end_pfn)
+		return 0;
+
+	reserved = 0;
+	for (i = 0; i < reserve_mem_nr_map; i++) {
+		rs = reserved_mem[i].start;
+		re = reserved_mem[i].start + reserved_mem[i].size;
+		if (re <= start || end <= rs)
+			continue;
+		reserved += min(re, end) - max(rs, start);
+	}
+	return reserved >> PAGE_SHIFT;
+}
+#endif
+
 /*
  * free_bootmem_late - free bootmem pages directly to page allocator
  * @addr: starting address of the range
@@ -217,14 +265,24 @@ static unsigned long __init free_all_bootmem_core(bootmem_data_t *bdata)
 		}
 		start += BITS_PER_LONG;
 	}
-
+#ifdef CONFIG_NODEZERO_ALLOCATION
+	if (bdata - bootmem_node_data > 0) {
+		free_bootmem_node(NODE_DATA(0),
+				  virt_to_phys(bdata->node_bootmem_map),
+				  bootmem_bootmap_pages(bdata->node_low_pfn -
+							bdata->node_min_pfn) <<
+				  PAGE_SHIFT);
+	} else {
+#endif /* CONFIG_NODEZERO_ALLOCATION */
 	page = virt_to_page(bdata->node_bootmem_map);
 	pages = bdata->node_low_pfn - bdata->node_min_pfn;
 	pages = bootmem_bootmap_pages(pages);
 	count += pages;
 	while (pages--)
 		__free_pages_bootmem(page++, 0);
-
+#ifdef CONFIG_NODEZERO_ALLOCATION
+	}
+#endif /* CONFIG_NODEZERO_ALLOCATION */
 	bdebug("nid=%td released=%lx\n", bdata - bootmem_node_data, count);
 
 	return count;
@@ -686,19 +744,35 @@ void * __init __alloc_bootmem(unsigned long size, unsigned long align,
 	return ___alloc_bootmem(size, align, goal, limit);
 }
 
+#ifdef CONFIG_AUDIT_BOOTMEM
+static inline void * __init ___alloc_bootmem_node(bootmem_data_t *bdata,
+#else
 static void * __init ___alloc_bootmem_node(bootmem_data_t *bdata,
+#endif /* CONFIG_AUDIT_BOOTMEM */
 				unsigned long size, unsigned long align,
 				unsigned long goal, unsigned long limit)
 {
 	void *ptr;
+#ifdef CONFIG_NODEZERO_ALLOCATION
+	bdata = NODE_DATA(0)->bdata;
+#endif
 
 	ptr = alloc_arch_preferred_bootmem(bdata, size, align, goal, limit);
 	if (ptr)
 		return ptr;
 
 	ptr = alloc_bootmem_core(bdata, size, align, goal, limit);
-	if (ptr)
+	if (ptr){
+#ifdef CONFIG_AUDIT_BOOTMEM
+                       printk("bootmem: %ld/%ld by %p", size, align,
+                              __builtin_return_address(0));
+                       print_symbol(" (%s)",
+                                    (int)__builtin_return_address(0));
+                       printk("-> %p\n", ptr);
+#endif
+
 		return ptr;
+		}
 
 	return ___alloc_bootmem(size, align, goal, limit);
 }

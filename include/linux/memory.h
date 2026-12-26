@@ -1,3 +1,4 @@
+/* 2010-10-15: File changed by Sony Corporation */
 /*
  * include/linux/memory.h - generic memory definition
  *
@@ -19,8 +20,9 @@
 #include <linux/node.h>
 #include <linux/compiler.h>
 #include <linux/mutex.h>
+#include <linux/limits.h>
 
-#define MIN_MEMORY_BLOCK_SIZE     (1 << SECTION_SIZE_BITS)
+#define MIN_MEMORY_BLOCK_SIZE     (1UL << SECTION_SIZE_BITS)
 
 struct memory_block {
 	unsigned long start_section_nr;
@@ -43,6 +45,27 @@ struct memory_block {
 
 int arch_get_memory_phys_device(unsigned long start_pfn);
 
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+#define MAX_SECTION_GROUP_NR CONFIG_SNSC_MAX_SECTION_GROUP_NR
+
+struct sec_grp {
+	unsigned long start;
+	unsigned long size;
+	int nid;
+	int init_state;
+	int state;
+	char name[NAME_MAX];
+	struct sys_device sysdev;
+};
+
+struct section_group {
+	unsigned long group_nr;
+	struct sec_grp sec_grp[MAX_SECTION_GROUP_NR];
+};
+
+extern int __init sec_grp_dev_init(void);
+#endif
+
 /* These states are exposed to userspace as text strings in sysfs */
 #define	MEM_ONLINE		(1<<0) /* exposed to userspace */
 #define	MEM_GOING_OFFLINE	(1<<1) /* exposed to userspace */
@@ -50,6 +73,12 @@ int arch_get_memory_phys_device(unsigned long start_pfn);
 #define	MEM_GOING_ONLINE	(1<<3)
 #define	MEM_CANCEL_ONLINE	(1<<4)
 #define	MEM_CANCEL_OFFLINE	(1<<5)
+
+#ifdef CONFIG_SNSC_GROUP_SPARSEMEM_SECTIONS
+#define	SEC_GRP_ONLINE		(1<<0) /* exposed to userspace */
+#define	SEC_GRP_GOING_OFFLINE	(1<<1) /* exposed to userspace */
+#define	SEC_GRP_OFFLINE		(1<<2) /* exposed to userspace */
+#endif
 
 struct memory_notify {
 	unsigned long start_pfn;
