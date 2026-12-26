@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * tps65910.c  --  TI tps65910
  *

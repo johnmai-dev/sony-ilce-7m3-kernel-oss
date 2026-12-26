@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /* drivers/rtc/alarm.c
  *
  * Copyright (C) 2007-2009 Google, Inc.

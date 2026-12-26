@@ -27,12 +27,11 @@
 #ifndef __UDIF_string_H__
 #define __UDIF_string_H__
 
-#include <asm/string.h>
+#include <linux/string.h>
 
 static inline void __strncpy(char *dst, const char *src, size_t len)
 {
-	memcpy(dst, src, len);
-	dst[len - 1] = 0;
+	strlcpy(dst, src, len);
 }
 
 #endif /* __UDIF_STRING_H__ */

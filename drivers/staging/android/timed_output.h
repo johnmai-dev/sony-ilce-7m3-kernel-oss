@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /* include/linux/timed_output.h
  *
  * Copyright (C) 2008 Google, Inc.

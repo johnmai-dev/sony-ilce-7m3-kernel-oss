@@ -1,3 +1,4 @@
+/* 2016-01-21: File changed by Sony Corporation */
 /*
  * USB Networking Link Interface
  *

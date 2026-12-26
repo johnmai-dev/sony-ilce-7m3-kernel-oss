@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 #ifndef __LINUX_NET_SCM_H
 #define __LINUX_NET_SCM_H
 
@@ -17,6 +17,7 @@ struct scm_fp_list {
 	struct list_head	list;
 	short			count;
 	short			max;
+	struct user_struct	*user;
 	struct file		*fp[SCM_MAX_FD];
 };
 

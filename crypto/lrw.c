@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /* LRW: as defined by Cyril Guyot in
  *	http://grouper.ieee.org/groups/1619/email/pdf00017.pdf
  *

@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * usb port device code
  *

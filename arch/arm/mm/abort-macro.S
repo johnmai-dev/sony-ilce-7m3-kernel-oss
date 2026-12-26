@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * The ARM LDRD and Thumb LDRSB instructions use bit 20/11 (ARM/Thumb)
  * differently than every other instruction, so it is set to 0 (write)

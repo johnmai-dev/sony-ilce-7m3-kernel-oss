@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /* drivers/android/ram_console.c
  *
  * Copyright (C) 2007-2008 Google, Inc.

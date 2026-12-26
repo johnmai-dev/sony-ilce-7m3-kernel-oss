@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *	linux/kernel/softirq.c
  *
@@ -477,6 +477,20 @@ void local_bh_enable(void)
 	migrate_enable();
 }
 EXPORT_SYMBOL(local_bh_enable);
+
+#ifdef CONFIG_EJ_NO_SOFTIRQ_CALL
+void local_bh_enable_wup(void)
+{
+	if (WARN_ON(current->softirq_nestcnt == 0))
+		return;
+
+	if ((current->softirq_nestcnt == 1) && local_softirq_pending()) {
+		wakeup_softirqd();
+	}
+	_local_bh_enable();
+}
+EXPORT_SYMBOL(local_bh_enable_wup);
+#endif /* CONFIG_EJ_NO_SOFTIRQ_CALL */
 
 void local_bh_enable_ip(unsigned long ip)
 {

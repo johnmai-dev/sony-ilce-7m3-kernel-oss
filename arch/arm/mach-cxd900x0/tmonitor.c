@@ -139,6 +139,13 @@ static DEFINE_RAW_SPINLOCK(lock);
 static int maxidx;
 static int old_trace_cpu;
 
+void tmonitor_clear(void)
+{
+	trace_datas.index = 0;
+	trace_datas.overflow = 0;
+	smp_mb();
+}
+
 void
 add_trace_entry(int cpu, struct task_struct *prev, struct task_struct *next, int data)
 {
@@ -179,6 +186,17 @@ add_trace_entry(int cpu, struct task_struct *prev, struct task_struct *next, int
 	entry->state = prev->state;
 	memcpy(entry->prev, prev->comm, sizeof(entry->prev));
 	entry->padding = 0;
+}
+
+static void init_cookie(struct dump_cookie *cookie)
+{
+	struct name_hash *p = cookie->hash;
+	int n;
+
+	n = MAX_HASH;
+	while (--n >= 0) {
+		p++->addr = 0;
+	}
 }
 
 static int
@@ -248,6 +266,7 @@ static void set_trace_cpu(int cpus)
 		max_entry = buf_size / sizeof(struct trace_entry);
 
 		pdata->index = 0;
+		pdata->overflow = 0;
 		smp_mb();
 		trace_cpu = cpus;
 	}
@@ -516,6 +535,7 @@ tmonitor_seq_start(struct seq_file *m, loff_t *pos)
 	m->private = vmalloc(sizeof(struct dump_cookie));
 	if (!m->private)
 		return NULL;
+	init_cookie((struct dump_cookie *)m->private);
 
 	if (!off) {
 		if (!(trace_datas.index | trace_datas.overflow))

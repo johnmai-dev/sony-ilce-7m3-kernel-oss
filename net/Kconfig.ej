@@ -1,0 +1,8 @@
+comment "EJ Configurations"
+
+config EJ_CURL_EXTENTION
+    bool "extention for curl performance improvement"
+    depends on EJ_CHECK_PAGE_RESERVED
+    default y
+    help
+    extention for curl performance improvement

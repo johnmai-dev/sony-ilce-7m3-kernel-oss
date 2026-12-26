@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * Resizable virtual memory filesystem for Linux.
  *
@@ -2969,7 +2969,7 @@ void mem_cgroup_get_shmem_target(struct inode *inode, pgoff_t pgoff,
 	struct page *page = NULL;
 	struct shmem_inode_info *info = SHMEM_I(inode);
 
-	if ((pgoff << PAGE_CACHE_SHIFT) >= i_size_read(inode))
+	if (((loff_t)pgoff << PAGE_CACHE_SHIFT) >= i_size_read(inode))
 		goto out;
 
 	spin_lock(&info->lock);

@@ -62,6 +62,9 @@ UDIF_VP __udif_kmalloc(const UDIF_U8 *name, UDIF_UINT size, UDIF_ULONG flags)
 	struct udif_kmalloc_t *ent;
 	unsigned long lflgs = 0;
 
+	if (!name)
+		name = "<UNKNOWN>";
+
 	UDIF_PARM_CHK(!size, name, NULL);
 
 	size += sizeof(struct udif_kmalloc_t);

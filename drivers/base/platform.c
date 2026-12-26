@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * platform.c - platform 'pseudo' bus for legacy devices
  *

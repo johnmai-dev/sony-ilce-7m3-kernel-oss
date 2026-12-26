@@ -1,3 +1,4 @@
+/* 2009-01-23: File added and changed by Sony Corporation */
 /*
  *  File Name		: linux/drivers/usb/host/ohci-ne1.c
  *  Function		: OHCI

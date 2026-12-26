@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * ARMv7 Cortex-A8 and Cortex-A9 Performance Events handling code.
  *

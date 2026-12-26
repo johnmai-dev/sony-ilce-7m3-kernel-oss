@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * at91sam926x_time.c - Periodic Interval Timer (PIT) for at91sam926x
  *

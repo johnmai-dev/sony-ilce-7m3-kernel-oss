@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * drivers/usb/core/sysfs.c
  *
@@ -96,11 +96,11 @@ static ssize_t bConfigurationValue_store(struct device *dev,
 }
 
 static DEVICE_ATTR_IGNORE_LOCKDEP(bConfigurationValue, S_IRUGO | S_IWUSR,
-               bConfigurationValue_show, bConfigurationValue_store);
+	       bConfigurationValue_show, bConfigurationValue_store);
 
 /* String fields */
 #define usb_string_attr(name)						\
-static ssize_t  name##_show(struct device *dev,                        \
+static ssize_t  name##_show(struct device *dev,				\
 		struct device_attribute *attr, char *buf)		\
 {									\
 	struct usb_device *udev;					\
@@ -661,11 +661,11 @@ static ssize_t authorized_store(struct device *dev,
 }
 
 static DEVICE_ATTR_IGNORE_LOCKDEP(authorized, S_IRUGO | S_IWUSR,
-                                 authorized_show, authorized_store);
+				 authorized_show, authorized_store);
 
 /* "Safely remove a device" */
 static ssize_t remove_store(struct device *dev, struct device_attribute *attr,
-                           const char *buf, size_t count)
+			   const char *buf, size_t count)
 {
 	struct usb_device *udev = to_usb_device(dev);
 	int rc = 0;
@@ -683,6 +683,7 @@ static ssize_t remove_store(struct device *dev, struct device_attribute *attr,
 	return rc;
 }
 static DEVICE_ATTR_IGNORE_LOCKDEP(remove, S_IWUSR, NULL, remove_store);
+
 
 static struct attribute *dev_attrs[] = {
 	/* current configuration's attributes */

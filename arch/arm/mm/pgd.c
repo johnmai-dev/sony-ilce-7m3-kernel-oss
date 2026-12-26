@@ -31,8 +31,79 @@
 
 #ifdef PGD_ORDER
 #define PGD_SIZE (PAGE_SIZE * (1 << PGD_ORDER))
+
+# ifdef CONFIG_EJ_PGD_PREALLOC
+#  include <linux/mempool.h>
+#  include <linux/module.h>
+#  include <linux/snsc_boot_time.h>
+
+static int nr_pgd;
+module_param_named(n, nr_pgd, int, S_IRUSR);
+static int pgd_debug;
+module_param_named(debug, pgd_debug, int, S_IRUSR|S_IWUSR);
+static unsigned int pgd_min = ~0U;
+static mempool_t *pgd_pool;
+
+static inline pgd_t *mempool_alloc_pgd(void)
+{
+	struct page *page;
+	pgd_t *pgd = NULL;
+
+	if (!pgd_pool) {
+		return (pgd_t *)__get_free_pages(GFP_KERNEL, PGD_ORDER);
+	}
+	page = (struct page *)mempool_alloc(pgd_pool, GFP_KERNEL|__GFP_PREALLOC);
+	if (likely(page)) {
+		pgd = (pgd_t *)page_address(page);
+	}
+	if (unlikely(pgd_debug)) {
+		int remain;
+		char buf[64];
+		smp_rmb();
+		remain = pgd_pool->curr_nr;
+		/* update pgd_min w/o LOCK. */
+		if (remain < pgd_min) {
+			pgd_min = remain;
+			smp_wmb();
+			scnprintf(buf, sizeof buf, "pgd_pool:%u", pgd_min);
+			BOOT_TIME_ADD1(buf);
+		}
+	}
+	return pgd;
+}
+
+static inline void mempool_free_pgd(pgd_t *pgd)
+{
+	if (!pgd_pool) {
+		free_pages((unsigned long)pgd, PGD_ORDER);
+		return;
+	}
+	mempool_free(virt_to_page((void *)pgd), pgd_pool);
+}
+
+static int pgd_init(void)
+{
+	if (nr_pgd <= 0)
+		return 0;
+	pgd_pool = mempool_create_page_pool(nr_pgd, PGD_ORDER);
+	if (!pgd_pool) {
+		printk(KERN_ERR "%s: mempool_create_page_pool(%d,%d) failed\n",
+		       __func__, nr_pgd, PGD_ORDER);
+		BUG();
+	}
+	return 0;
+}
+late_initcall(pgd_init);
+
+#  define ALLOC_PGD() mempool_alloc_pgd()
+#  define FREE_PGD(p) mempool_free_pgd(p)
+
+# else /* CONFIG_EJ_PGD_PERALLOC */
+
 #define ALLOC_PGD() (pgd_t *)__get_free_pages(GFP_KERNEL, PGD_ORDER)
 #define FREE_PGD(p) free_pages((unsigned long)(p), PGD_ORDER)
+
+# endif /* CONFIG_EJ_PGD_PREALLOC */
 #else
 #define ALLOC_PGD() ({BUG_ON(!pgd_cachep);(pgd_t *)kmem_cache_alloc(pgd_cachep, GFP_KERNEL);})
 #define FREE_PGD(p) kmem_cache_free(pgd_cachep, p)

@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * mm/page-writeback.c
  *
@@ -460,13 +460,13 @@ unsigned long bdi_dirty_limit(struct backing_dev_info *bdi, unsigned long dirty)
 	 */
 	bdi_writeout_fraction(bdi, &numerator, &denominator);
 
-	bdi_dirty = (dirty * (100 - bdi_min_ratio)) / 100;
+	bdi_dirty = ((u64)dirty * (100 - bdi_min_ratio)) / 100;
 	bdi_dirty *= numerator;
 	do_div(bdi_dirty, denominator);
 
-	bdi_dirty += (dirty * bdi->min_ratio) / 100;
-	if (bdi_dirty > (dirty * bdi->max_ratio) / 100)
-		bdi_dirty = dirty * bdi->max_ratio / 100;
+	bdi_dirty += ((u64)dirty * bdi->min_ratio) / 100;
+	if (bdi_dirty > ((u64)dirty * bdi->max_ratio) / 100)
+		bdi_dirty = (u64)dirty * bdi->max_ratio / 100;
 
 	return bdi_dirty;
 }

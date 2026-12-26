@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  bootmem - A boot-time physical memory allocator and configurator
  *
@@ -170,6 +170,7 @@ int is_ext_reserved_area(unsigned long phys)
 
 	return 0;
 }
+EXPORT_SYMBOL(is_ext_reserved_area);
 
 unsigned long ext_reserved_size(unsigned long start_pfn, unsigned long end_pfn)
 {

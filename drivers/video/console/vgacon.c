@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/drivers/video/vgacon.c -- Low level VGA based console driver
  *

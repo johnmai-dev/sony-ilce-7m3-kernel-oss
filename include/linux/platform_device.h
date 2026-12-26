@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * platform_device.h - generic, centralized driver model
  *

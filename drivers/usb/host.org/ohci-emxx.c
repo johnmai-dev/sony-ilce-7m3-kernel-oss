@@ -1,3 +1,4 @@
+/* 2011-12-22: File added and changed by Sony Corporation */
 /*
  *  OHCI HCD (Host Controller Driver) for EMXX USB.
  *

@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * Implement CPU time clocks for the POSIX clock interface.
  */
@@ -164,7 +164,7 @@ static void bump_cpu_timer(struct k_itimer *timer,
 				continue;
 			timer->it.cpu.expires.cpu =
 				cputime_add(timer->it.cpu.expires.cpu, incr);
-			timer->it_overrun += 1 << i;
+			timer->it_overrun += 1LL << i;
 			delta = cputime_sub(delta, incr);
 		}
 	}
@@ -1217,6 +1217,7 @@ void posix_cpu_timer_schedule(struct k_itimer *timer)
 			 * not yet reaped.  Take this opportunity to
 			 * drop our task ref.
 			 */
+			cpu_timer_sample_group(timer->it_clock, p, &now);
 			clear_dead_task(timer, now);
 			goto out_unlock;
 		}

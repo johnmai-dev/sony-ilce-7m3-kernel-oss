@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/init/main.c
  *
@@ -600,9 +600,7 @@ asmlinkage void __init start_kernel(void)
 #endif
 	BOOT_TIME_ADD1("profile_init()");
 	profile_init();
-#ifndef CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION
 	call_function_init();
-#endif
 	if (!irqs_disabled())
 		printk(KERN_CRIT "start_kernel(): bug: interrupts were "
 				 "enabled early\n");

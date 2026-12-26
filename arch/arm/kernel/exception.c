@@ -61,7 +61,7 @@ static struct _elf_info elf_info[ELF_INFO_MAX];
 
 
 #define MAX_CALLSTACK    100
-struct callstack callstack[MAX_CALLSTACK + 1];
+struct callstack callstack[MAX_CALLSTACK + 2];
 
 
 static void em_get_entry_name(struct file *fp, Elf32_Off offset, char *str)

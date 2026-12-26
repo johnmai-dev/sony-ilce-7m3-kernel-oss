@@ -267,3 +267,11 @@ config SNSC_FORCE_ENABLE_TTWU_QUEUE
 	help
 	  If disable, TTWU_QUEUE is turned off for
 	  CONFIG_PREEMPT_RT_FULL
+
+config EJ_NO_SOFTIRQ_CALL
+	bool "Softirq offloading for irq thread"
+	depends on EJ
+	default y
+	help
+	  When returning from irq thread, do not call softirq
+	  but wakeup ksoftirqd.

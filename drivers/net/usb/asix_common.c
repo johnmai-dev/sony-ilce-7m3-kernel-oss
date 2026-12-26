@@ -1,3 +1,4 @@
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  * ASIX AX8817X based USB 2.0 Ethernet Devices
  * Copyright (C) 2003-2006 David Hollis <dhollis@davehollis.com>

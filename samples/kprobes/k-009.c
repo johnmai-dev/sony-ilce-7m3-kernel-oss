@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  k-009.c - A Kprobe with a probe point to the kernel function
  *  do_gettimeofday, with the empty pre-handler and post-handler

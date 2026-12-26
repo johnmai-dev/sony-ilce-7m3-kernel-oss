@@ -315,7 +315,7 @@ struct usb_ep *usb_ep_autoconfig_ss(
 #ifdef CONFIG_ARCH_EMXX
 	} else if (gadget_is_emxx(gadget)) {
 		list_for_each_entry(ep, &gadget->ep_list, ep_list) {
-			if (ep_matches(gadget, ep, desc)) {
+			if (ep_matches(gadget, ep, desc, ep_comp)) {
 				ep->driver_data = gadget;
 				return ep;
 			}

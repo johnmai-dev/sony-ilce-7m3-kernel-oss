@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  k-001.c - A Kprobe with probe point to the kernel function 'do_fork'.
  *

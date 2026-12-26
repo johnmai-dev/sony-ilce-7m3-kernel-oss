@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * OMAP4 SMP source file. It contains platform specific fucntions
  * needed for the linux smp kernel.

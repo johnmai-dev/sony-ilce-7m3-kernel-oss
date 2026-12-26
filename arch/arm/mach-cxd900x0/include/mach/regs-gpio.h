@@ -34,7 +34,7 @@
 #define GPIO_DIR		0x00
 #define GPIO_RDATA		0x10
 #define GPIO_INEN		0x20
-#define GPIO_PORT		0x30
+#define GPIO_FUNC		0x30
 #define GPIO_WDATA		0x40
 
 #define GPIO_REG(ch,reg)	(((ch) << 8) + GPIO_##reg)

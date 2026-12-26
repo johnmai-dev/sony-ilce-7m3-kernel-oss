@@ -332,5 +332,6 @@ source "net/9p/Kconfig"
 source "net/caif/Kconfig"
 source "net/ceph/Kconfig"
 
+source "net/Kconfig.ej"
 
 endif   # if NET

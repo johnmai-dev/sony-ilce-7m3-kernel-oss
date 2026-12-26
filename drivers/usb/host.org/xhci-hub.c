@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * xHCI host controller driver
  *
@@ -30,6 +30,8 @@
 #define	PORT_WAKE_BITS	(PORT_WKOC_E | PORT_WKDISC_E | PORT_WKCONN_E)
 #define	PORT_RWC_BITS	(PORT_CSC | PORT_PEC | PORT_WRC | PORT_OCC | \
 			 PORT_RC | PORT_PLC | PORT_PE)
+
+#define PORT_DELAY 20 /*msec*//* to avoid CPU stall */
 
 /* USB 3.0 BOS descriptor and a capability descriptor, combined */
 static u8 usb_bos_descriptor [] = {
@@ -333,7 +335,8 @@ void xhci_ring_device(struct xhci_hcd *xhci, int slot_id)
 }
 
 static void xhci_disable_port(struct usb_hcd *hcd, struct xhci_hcd *xhci,
-		u16 wIndex, __le32 __iomem *addr, u32 port_status)
+		u16 wIndex, __le32 __iomem *addr, u32 port_status,
+		unsigned long *flags)
 {
 	/* Don't allow the USB core to disable SuperSpeed ports. */
 	if (hcd->speed == HCD_USB3) {
@@ -344,13 +347,17 @@ static void xhci_disable_port(struct usb_hcd *hcd, struct xhci_hcd *xhci,
 
 	/* Write 1 to disable the port */
 	writel(port_status | PORT_PE, addr);
+	spin_unlock_irqrestore(&xhci->lock, *flags);
+	msleep(PORT_DELAY);
+	spin_lock_irqsave(&xhci->lock, *flags);
 	port_status = readl(addr);
 	xhci_dbg(xhci, "disable port, actual port %d status  = 0x%x\n",
 			wIndex, port_status);
 }
 
 static void xhci_clear_port_change_bit(struct xhci_hcd *xhci, u16 wValue,
-		u16 wIndex, __le32 __iomem *addr, u32 port_status)
+		u16 wIndex, __le32 __iomem *addr, u32 port_status,
+		unsigned long *flags)
 {
 	char *port_change_bit;
 	u32 status;
@@ -390,6 +397,9 @@ static void xhci_clear_port_change_bit(struct xhci_hcd *xhci, u16 wValue,
 	}
 	/* Change bits are all write 1 to clear */
 	writel(port_status | status, addr);
+	spin_unlock_irqrestore(&xhci->lock, *flags);
+	msleep(PORT_DELAY);
+	spin_lock_irqsave(&xhci->lock, *flags);
 	port_status = readl(addr);
 	xhci_dbg(xhci, "clear port %s change, actual port %d status  = 0x%x\n",
 			port_change_bit, wIndex, port_status);
@@ -842,6 +852,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 					PORT_OCC | PORT_RC | PORT_PLC |
 					PORT_CEC;
 				writel(temp | PORT_PE, port_array[wIndex]);
+				spin_unlock_irqrestore(&xhci->lock, flags);
+				msleep(PORT_DELAY);
+				spin_lock_irqsave(&xhci->lock, flags);
 				temp = readl(port_array[wIndex]);
 				break;
 			}
@@ -851,6 +864,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 				xhci_dbg(xhci, "Enable port %d\n", wIndex);
 				xhci_set_link_state(xhci, port_array, wIndex,
 						link_state);
+				spin_unlock_irqrestore(&xhci->lock, flags);
+				msleep(PORT_DELAY);
+				spin_lock_irqsave(&xhci->lock, flags);
 				temp = readl(port_array[wIndex]);
 				break;
 			}
@@ -898,6 +914,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 			 */
 			writel(temp | PORT_POWER, port_array[wIndex]);
 
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 			temp = readl(port_array[wIndex]);
 			xhci_dbg(xhci, "set port power, actual port %d status  = 0x%x\n", wIndex, temp);
 
@@ -912,6 +931,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 		case USB_PORT_FEAT_RESET:
 			temp = (temp | PORT_RESET);
 			writel(temp, port_array[wIndex]);
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 
 			temp = readl(port_array[wIndex]);
 			xhci_dbg(xhci, "set port reset, actual port %d status  = 0x%x\n", wIndex, temp);
@@ -919,6 +941,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 		case USB_PORT_FEAT_REMOTE_WAKE_MASK:
 			xhci_set_remote_wake_mask(xhci, port_array,
 					wIndex, wake_mask);
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 			temp = readl(port_array[wIndex]);
 			xhci_dbg(xhci, "set port remote wake mask, "
 					"actual port %d status  = 0x%x\n",
@@ -927,6 +952,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 		case USB_PORT_FEAT_BH_PORT_RESET:
 			temp |= PORT_WR;
 			writel(temp, port_array[wIndex]);
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 
 			temp = readl(port_array[wIndex]);
 			break;
@@ -937,6 +965,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 			temp &= ~PORT_U1_TIMEOUT_MASK;
 			temp |= PORT_U1_TIMEOUT(timeout);
 			writel(temp, port_array[wIndex] + PORTPMSC);
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 			break;
 		case USB_PORT_FEAT_U2_TIMEOUT:
 			if (hcd->speed != HCD_USB3)
@@ -945,6 +976,9 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 			temp &= ~PORT_U2_TIMEOUT_MASK;
 			temp |= PORT_U2_TIMEOUT(timeout);
 			writel(temp, port_array[wIndex] + PORTPMSC);
+			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
+			spin_lock_irqsave(&xhci->lock, flags);
 			break;
 		default:
 			goto error;
@@ -1001,16 +1035,17 @@ int xhci_hub_control(struct usb_hcd *hcd, u16 typeReq, u16 wValue,
 		case USB_PORT_FEAT_C_ENABLE:
 		case USB_PORT_FEAT_C_PORT_LINK_STATE:
 			xhci_clear_port_change_bit(xhci, wValue, wIndex,
-					port_array[wIndex], temp);
+					port_array[wIndex], temp, &flags);
 			break;
 		case USB_PORT_FEAT_ENABLE:
 			xhci_disable_port(hcd, xhci, wIndex,
-					port_array[wIndex], temp);
+					  port_array[wIndex], temp, &flags);
 			break;
 		case USB_PORT_FEAT_POWER:
 			writel(temp & ~PORT_POWER, port_array[wIndex]);
 
 			spin_unlock_irqrestore(&xhci->lock, flags);
+			msleep(PORT_DELAY);
 			temp = usb_acpi_power_manageable(hcd->self.root_hub,
 					wIndex);
 			if (temp)

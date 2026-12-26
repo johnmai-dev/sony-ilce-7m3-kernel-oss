@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  * kernel/trace/trace-clock-32-to-64.c
  *

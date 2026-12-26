@@ -101,6 +101,13 @@ struct vm_area_struct;
 #define __GFP_ANONYMOUS ((__force gfp_t)0x800000u) /* Anonymous page */
 #endif
 
+#ifdef CONFIG_EJ_PGD_PREALLOC
+#define __GFP_PREALLOC	((__force gfp_t)0x2000000u)
+#endif
+
+#ifdef CONFIG_EJ_PGD_PREALLOC
+#define __GFP_BITS_SHIFT 26
+#else /* CONFIG_EJ_PGD_PREALLOC */
 #ifdef CONFIG_SNSC
 /*
  * SNSC adds these two flags: __GFP_RO_PAGECACHE and __GFP_ANONYMOUS
@@ -109,6 +116,7 @@ struct vm_area_struct;
 #else
 #define __GFP_BITS_SHIFT 23	/* Room for 23 __GFP_FOO bits */
 #endif
+#endif /* CONFIG_EJ_PGD_PREALLOC */
 
 #define __GFP_BITS_MASK ((__force gfp_t)((1 << __GFP_BITS_SHIFT) - 1))
 

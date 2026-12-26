@@ -22,6 +22,7 @@ extern void __bug_noarg(void);
 			     "\t.word	1b\n"				\
 			     "\t.word	" #__line "\n"			\
 			     :::);					\
+		unreachable();						\
 	} while (0)
 
 #else

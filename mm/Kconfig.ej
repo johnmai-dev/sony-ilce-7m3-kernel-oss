@@ -1,0 +1,8 @@
+comment "EJ options"
+
+config EJ_CHECK_PAGE_RESERVED
+	bool "check page reserved"
+	depends on SNSC_MEMORY_RESERVE_SUPPORT
+	def_bool y
+	help
+	  get_page and put_page function check the page is reserved or not.

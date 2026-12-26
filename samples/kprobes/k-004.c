@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  k-004.c - Kprobes with the fault handler for the kernel function
  *  'sys_gettimeofday'.

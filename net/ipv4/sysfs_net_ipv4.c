@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /*
  * net/ipv4/sysfs_net_ipv4.c
  *

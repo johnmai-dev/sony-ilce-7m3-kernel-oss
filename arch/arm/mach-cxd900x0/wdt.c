@@ -3,7 +3,7 @@
  *
  * Watchdog timer
  *
- * Copyright 2015 Sony Corporation
+ * Copyright 2015,2016,2017,2018 Sony Corporation
  *
  * This code is based on kernel/softlockup.c
  */
@@ -35,6 +35,12 @@
 #include <mach/regs-misc.h>
 #include <mach/pm_export.h>
 #include <linux/snsc_boot_time.h>
+
+#include <mach/errind.h>
+#include <linux/udif/module.h>
+#include <linux/fs.h>
+#include <linux/proc_fs.h>
+#include <linux/spinlock.h>
 
 /* WDT mode */
 #define WDT_OFF  0
@@ -320,3 +326,164 @@ void cxd900x0_wdt_resume(void)
 	cpu_callback(&cpu_nfb, CPU_STARTING, (void *)0);
 	cxd900x0_wdt_start();
 }
+
+/* ----------------WDT Driver-------------------- */
+#define LOCK_ENABLE     1
+#define LOCK_DISABLE    0
+#define STOP_WDT        0
+#define START_WDT       1
+#define START_DEBUG     2
+#define WDT_IOC_MAGIC   'w'
+#define WDT_SET_START   _IOW(WDT_IOC_MAGIC, START_WDT, unsigned int)
+#define WDT_SET_STOP    _IO(WDT_IOC_MAGIC, STOP_WDT)
+#define WDT_SET_DEBUG   _IOW(WDT_IOC_MAGIC, START_DEBUG, unsigned int)
+#define WDT_NAME        "wdt"
+#define EMGINTR_NAME    "EMERGENCY"
+
+static DEFINE_SPINLOCK(wdt_lock);
+static unsigned char wdt_lock_status = LOCK_DISABLE;
+
+static int wdt_proc_open(struct inode *node, struct file *fp)
+{
+	if (!spin_trylock(&wdt_lock)) {
+		printk(KERN_ERR "[WDT][OPEN1] WDT is Busy.\n");
+		return -EBUSY;
+	}
+
+	if (wdt_lock_status & LOCK_ENABLE) {
+		spin_unlock(&wdt_lock);
+		printk(KERN_ERR "[WDT][OPEN2] WDT is Busy.\n");
+		return -EBUSY;
+	}
+
+	wdt_lock_status = LOCK_ENABLE;
+	spin_unlock(&wdt_lock);
+
+	return 0;
+}
+
+static int wdt_proc_release(struct inode *node, struct file *fp)
+{
+	wdt_lock_status = LOCK_DISABLE;
+	smp_wmb();
+
+	return 0;
+}
+
+static long wdt_proc_ioctl(struct file *fp, unsigned int cmd, unsigned long arg)
+{
+	long ret = 0;
+	printk(KERN_INFO "[INFO][wdt_proc_ioctl] ioctl: cmd=%08X, arg=%u\n", cmd, (unsigned int)arg);
+
+	switch(cmd) {
+	case WDT_SET_STOP:
+		/* WDT Reset Request disable. */
+		writel_relaxed(MISC_RSTREQ_EN, VA_MISC_RSTREQ_CLR);
+		cxd900x0_wdt_stop();
+		break;
+	case WDT_SET_START:
+		/* WDT Reset Request enable. */
+		cxd900x0_wdt_count = (unsigned int)arg;
+		writel_relaxed(MISC_RSTREQ_EN, VA_MISC_RSTREQ_SET);
+		writel_relaxed(cxd900x0_wdt_count, VA_WDT_TIMER+CXD90014_TIMERCMP);
+		cxd900x0_wdt_start();
+		break;
+	case WDT_SET_DEBUG:
+		cxd900x0_wdt_count = (unsigned int)arg;
+		writel_relaxed(MISC_RSTREQ_EN, VA_MISC_RSTREQ_CLR);
+		writel_relaxed(cxd900x0_wdt_count, VA_WDT_TIMER+CXD90014_TIMERCMP);
+		cxd900x0_wdt_start();
+		break;
+	default:
+		printk(KERN_ERR "[ERR][wdt_proc_ioctl] cmd error. cmd=%08X\n", cmd);
+		ret = -1;
+		break;
+	}
+
+	return ret;
+}
+
+static irqreturn_t emg_intr(int irq, void *dev_id)
+{
+	unsigned long rstreq_stat;
+
+	rstreq_stat = readl_relaxed(VA_MISC_RSTREQ_STAT);
+	if (rstreq_stat & MISC_RSTREQ_ST_TIM) {
+		printk(KERN_ERR "START Emegency!\n");
+		boot_time_add("Emergency interrupt!!");
+		cxd900x0_wdt_stop();
+	}
+	if (rstreq_stat & (MISC_RSTREQ_ST_CPU3|MISC_RSTREQ_ST_CPU2|MISC_RSTREQ_ST_CPU1|MISC_RSTREQ_ST_CPU0)){
+		/* clear WDT events */
+		writel_relaxed(MISC_RSTREQ_CPUCLR, VA_MISC_RSTREQ_SET);
+		writel_relaxed(MISC_RSTREQ_CPUCLR, VA_MISC_RSTREQ_CLR);
+	}
+
+	rstreq_stat = readl_relaxed(VA_MISC_RSTREQ);
+	if (rstreq_stat == 0) {
+		errind_start(ERRIND_EMG);
+	}
+	if (rstreq_stat & MISC_RSTREQ_ASSERT) {
+		/* asserted by Exception Monitor or Reboot
+		 *  Do not clear RMAN bit.
+		 */
+		disable_irq_nosync(IRQ_WDOG);
+	}
+
+	return IRQ_HANDLED;
+}
+
+static struct file_operations wdt_operations = {
+	.open               = wdt_proc_open,
+	.unlocked_ioctl     = wdt_proc_ioctl,
+	.release            = wdt_proc_release,
+};
+
+static UDIF_ERR wdt_proc_init( UDIF_VP data )
+{
+	struct proc_dir_entry *wdt_entry;
+
+	wdt_entry = create_proc_entry(WDT_NAME, S_IRUSR | S_IWUSR, NULL);
+	if (wdt_entry) {
+		wdt_entry->proc_fops = &wdt_operations;
+	} else {
+		printk(KERN_ERR "ERROR:%s:create_proc_entry\n", __func__);
+	}
+
+	if (WDT_OFF == wdt_mode) {
+		if (request_irq(IRQ_WDOG, emg_intr, IRQF_DISABLED, EMGINTR_NAME, &wdog_info)) {
+			printk(KERN_ERR "WDT:ERROR:request_irq %d failed.\n", IRQ_WDOG);
+		}
+	}
+	return UDIF_ERR_OK;
+}
+
+static UDIF_ERR wdt_proc_exit( UDIF_VP data )
+{
+	remove_proc_entry(WDT_NAME, NULL);
+
+	return UDIF_ERR_OK;
+}
+
+#if 0 /* This is achieved by sleep.S */
+static UDIF_ERR wdt_proc_suspend( const UDIF_DEVICE *dev, UDIF_CH ch, UDIF_VP data )
+{
+	printk(KERN_ERR "[wdt] WDT Suspend.\n");
+
+	boot_time_add("WDT Reset");
+	writel_relaxed(0, VA_MISC_RSTREQ);
+	cxd900x0_wdt_stop();
+
+	return UDIF_ERR_OK;
+}
+#endif
+
+static UDIF_DRIVER_OPS wdt_ops = {
+	.init = wdt_proc_init,
+	.exit = wdt_proc_exit,
+#if 0
+	.suspend = wdt_proc_suspend,
+#endif
+};
+
+UDIF_MODULE( wdt, "wdt", "2.0", wdt_ops, NULL, NULL, NULL );

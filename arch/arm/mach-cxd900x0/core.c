@@ -115,17 +115,85 @@ static struct map_desc cxd900x0_io_desc[] __initdata = {
 		.type		= MT_DEVICE },
 };
 
+static unsigned long esram_rgn1_start;
+static unsigned long esram_rgn1_size;
+static unsigned int  esram_rgn1_memtype;
+
 static void __init cxd900x0_map_sram(void)
 {
 	struct map_desc map;
+	unsigned long start, end;
+	unsigned long start1, size1;
 
-	map.pfn     = __phys_to_pfn(CXD900X0_ESRAM_BASE);
-	map.length  = CXD900X0_ESRAM_SIZE;
-	/* eSRAM uncacheable */
-	map.virtual = IO_ADDRESS(CXD900X0_ESRAM_BASE);
+	start = CXD900X0_ESRAM_BASE;
+	end   = start + CXD900X0_ESRAM_SIZE;
+
+	start1 = esram_rgn1_start;
+	size1  = esram_rgn1_size;
+	if (!start1 || !size1) {
+		start1 = end;
+		size1  = 0;
+	}
+
+	/* head */
+	if (start < start1) {
+		/* eSRAM uncacheable */
+		map.pfn     = __phys_to_pfn(start);
+		map.length  = start1 - start;
+		map.virtual = IO_ADDRESS(start);
+		map.type    = memtype_uc;
+		create_mapping(&map);
+	}
+	if (start1 >= end)
+		return;
+	/* esram region1 */
+	map.pfn     = __phys_to_pfn(start1);
+	map.length  = size1;
+	map.virtual = IO_ADDRESS(start1);
+	map.type    = esram_rgn1_memtype;
+	create_mapping(&map);
+	start = start1 + size1;
+	if (start >= end)
+		return;
+	/* tail */
+	map.pfn     = __phys_to_pfn(start);
+	map.length  = end - start;
+	map.virtual = IO_ADDRESS(start);
 	map.type    = memtype_uc;
 	create_mapping(&map);
 }
+
+static int __init setup_esram_region(char *p)
+{
+	unsigned long start, size;
+	char *endp;
+
+	esram_rgn1_memtype = MT_MEMORY;
+	size = memparse(p, &endp);
+	if ('@' == *endp) {
+		start = memparse(endp + 1, &endp);
+		if (':' == *endp) {
+			endp++;
+			if (!strncmp(endp, "uc", 2)) {
+				esram_rgn1_memtype = memtype_uc;
+			} else if (!strncmp(endp, "nc", 2)) {
+				esram_rgn1_memtype = MT_MEMORY_NC_XN;
+			} else {
+				printk(KERN_ERR "ERROR: illegal eSRAM memtype: %s\n", endp);
+				return 1;
+			}
+		}
+		if (CXD900X0_ESRAM_BASE <= start
+		    && start+size <= CXD900X0_ESRAM_BASE+CXD900X0_ESRAM_SIZE) {
+			esram_rgn1_start = start;
+			esram_rgn1_size  = size;
+			return 0;
+		}
+	}
+	printk(KERN_ERR "ERROR: illegal eSRAM region: %s\n", p);
+	return 1;
+}
+early_param("esram", setup_esram_region);
 
 void __init cxd900x0_map_io(void)
 {

@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  jp-kp-test-002.c - A Jprobe and a Kprobe with probe point to the kernel
  *  function 'do_gettimeofday'.

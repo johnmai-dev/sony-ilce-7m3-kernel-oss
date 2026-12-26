@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  kretp-kp-test-003.c - A kretprobe and kprobe with probe point to the
  *  kernel function sys_read.

@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * linux/kernel/irq/manage.c
  *
@@ -757,7 +757,13 @@ irq_forced_thread_fn(struct irq_desc *desc, struct irqaction *action)
 	if (irq_settings_no_softirq_call(desc))
 		_local_bh_enable();
 	else
+	{
+#ifdef CONFIG_EJ_NO_SOFTIRQ_CALL
+		local_bh_enable_wup();
+#else /* CONFIG_EJ_NO_SOFTIRQ_CALL */
 		local_bh_enable();
+#endif /* CONFIG_EJ_NO_SOFTIRQ_CALL */
+	}
 	return ret;
 }
 

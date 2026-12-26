@@ -329,15 +329,6 @@ config EJ_ON_EACH_CPU_THREADED_ON_KIPID
          Say Y here to create a new kernel thread named "kipid"
          to do this job.
 
-config EJ_ARCH_HAVE_SMP_CALL_FUNCTION
-       bool "Use arch smp_call_function"
-       depends on EJ && SMP
-       select SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
-       default n
-       help
-         Use arch smp_call_function() instead generic one. This
-         reduces some time for taking the spinlock.
-
 config SNSC_SCHED_FIX_YIELD_FOR_RT_TASKS
        bool "Fix yield for realtime tasks"
        depends on SNSC

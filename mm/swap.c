@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/mm/swap.c
  *
@@ -145,6 +145,11 @@ static void put_compound_page(struct page *page)
 
 void put_page(struct page *page)
 {
+#ifdef CONFIG_EJ_CHECK_PAGE_RESERVED
+	if (unlikely(PageReserved(page)) &&
+	    unlikely(is_ext_reserved_area(page_to_phys(page))))
+		return;
+#endif
 	if (unlikely(PageCompound(page)))
 		put_compound_page(page);
 	else if (put_page_testzero(page))

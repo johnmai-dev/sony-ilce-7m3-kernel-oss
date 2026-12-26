@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /* fs/fat/nfs.c
  *
  * This software is licensed under the terms of the GNU General Public

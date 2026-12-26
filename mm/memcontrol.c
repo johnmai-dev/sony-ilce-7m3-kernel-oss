@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /* memcontrol.c - Memory Controller
  *
  * Copyright IBM Corporation, 2007
@@ -1570,7 +1570,7 @@ u64 mem_cgroup_get_limit(struct mem_cgroup *memcg)
 	u64 memsw;
 
 	limit = res_counter_read_u64(&memcg->res, RES_LIMIT);
-	limit += total_swap_pages << PAGE_SHIFT;
+	limit += (u64)total_swap_pages << PAGE_SHIFT;
 
 	memsw = res_counter_read_u64(&memcg->memsw, RES_LIMIT);
 	/*

@@ -1,3 +1,4 @@
+/* 2011-09-04: File added by Sony Corporation */
 /*
  *  ehci-emxx.h -- for emxx High speed USB Host controller.
  *

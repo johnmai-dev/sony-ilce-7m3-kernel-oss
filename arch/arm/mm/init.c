@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/arch/arm/mm/init.c
  *
@@ -516,6 +516,18 @@ static void __init remap_node(int node, struct meminfo *mi)
 #endif
 
 #ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+int get_reserved_mem_type(unsigned long phys)
+{
+	int i;
+
+	for (i = 0; i < reserve_mem_nr_map; i++) {
+		if (reserved_mem[i].start <= phys
+		    && phys < reserved_mem[i].start + reserved_mem[i].size)
+			return (int)reserved_mem_arm[i].type;
+	}
+	return -1;
+}
+
 void reserve_mem_memblock_reserve(void)
 {
 

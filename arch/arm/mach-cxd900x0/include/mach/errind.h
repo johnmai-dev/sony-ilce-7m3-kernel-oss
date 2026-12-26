@@ -32,7 +32,8 @@
 #define ERRIND_USER	1
 #define ERRIND_OOM	2
 #define ERRIND_OOPS	3
-#define ERRIND_MAX	3
+#define ERRIND_EMG	4
+#define ERRIND_MAX	4	/* max number of ERRIND(ErrorIndex) */
 
 #ifndef __ASSEMBLY__
 extern void errind_start(int code);

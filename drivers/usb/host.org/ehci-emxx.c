@@ -1,3 +1,4 @@
+/* 2012-09-14: File added and changed by Sony Corporation */
 /*
  *  EHCI HCD (Host Controller Driver) for USB.
  *

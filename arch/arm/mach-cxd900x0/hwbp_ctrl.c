@@ -98,6 +98,10 @@ static int hwbp_handler(int id, unsigned long addr, unsigned int fsr,
 		ret = 0; /* continue (spurious) */
 		goto skip;
 	}
+	if (slot >= N_CONTROLLER) {
+		ret = 1; /* Unhandled (Controller does not use this) */
+		goto skip;
+	}
 
 	ctl = hwbpctl + slot; /* slot == controller# */
 

@@ -1,3 +1,4 @@
+/* 2016-02-11: File changed by Sony Corporation */
 /*
  * USB Serial Converter driver
  *

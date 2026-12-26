@@ -179,16 +179,17 @@ exec_in_resume_ram:
 /*--------------------- D-D Conv. control ----------------------*/
 dd_off:
 
+	@ disable XRSTREQ because WDT is still running.
+	ldr	r0, =(CXD900X0_MISC_BASE+MISC_RSTREQ_CLR)
+	mov	r1, #MISC_RSTREQ_EN
+	str	r1, [r0]
+	@
 	ldr	r0, cxd900x0_xpower_off_addr
 	cmp	r0, #0xffffffff		@ not defined
 	beq	1f
 	ldr	r1, cxd900x0_xpower_off_bitmask
 	str	r1, [r0]			@ assert
 1:
-	@ disable XRSTREQ because WDT is still running.
-	ldr	r0, =(CXD900X0_MISC_BASE+MISC_RSTREQ_CLR)
-	mov	r1, #MISC_RSTREQ_EN
-	str	r1, [r0]
 #if 0 /* XRSTREQ injection for TEST */
 	ldr	r0, =(CXD900X0_MISC_BASE+MISC_RSTREQ_SET)
 	mov	r1, #MISC_RSTREQ_ASSERT

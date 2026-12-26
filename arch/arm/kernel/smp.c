@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/arch/arm/kernel/smp.c
  *
@@ -690,202 +690,6 @@ static void ipi_cpu_stop(unsigned int cpu)
 		cpu_relax();
 }
 
-#ifdef CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION
-/*
- * Bring smp_call_function() from 2.6.23
- */
-struct smp_call_struct {
-	void (*func)(void *info);
-	void *info;
-	int wait;
-	cpumask_var_t pending;
-	cpumask_var_t unfinished;
-};
-
-static struct smp_call_struct * volatile smp_call_function_data;
-static DEFINE_RAW_SPINLOCK(smp_call_function_lock);
-
-/*
- * You must not call this function with disabled interrupts, from a
- * hardware interrupt handler, nor from a bottom half handler.
- */
-void smp_call_function_many(const struct cpumask *mask,
-			    void (*func)(void *), void *info, bool wait)
-{
-	struct smp_call_struct data;
-	unsigned long timeout;
-	int ret = 0;
-	cpumask_var_t callmap;
-
-	if (!zalloc_cpumask_var(&callmap, GFP_KERNEL))
-		return;
-
-	if (!zalloc_cpumask_var(&data.pending, GFP_KERNEL))
-		goto free_callmap;
-
-	if (!zalloc_cpumask_var(&data.unfinished, GFP_KERNEL))
-		goto free_pending;
-
-	cpumask_copy(callmap, mask);
-
-	data.func = func;
-	data.info = info;
-	data.wait = wait;
-
-	cpumask_clear_cpu(smp_processor_id(), callmap);
-	if (cpumask_empty(callmap))
-		goto out;
-
-
-	cpumask_copy(data.pending, callmap);
-	if (wait)
-		cpumask_copy(data.unfinished, callmap);
-
-	BUG_ON(irqs_disabled());
-
-	/*
-	 * disable softirq to avoid deadlock
-	 */
-	local_bh_disable();
-
-	/*
-	 * try to get the mutex on smp_call_function_data
-	 */
-	raw_spin_lock(&smp_call_function_lock);
-	smp_call_function_data = &data;
-
-	smp_cross_call(callmap, IPI_CALL_FUNC);
-
-	timeout = jiffies + HZ;
-	while (!cpumask_empty(data.pending) && time_before(jiffies, timeout))
-		barrier();
-
-	/*
-	 * did we time out?
-	 */
-	if (!cpumask_empty(data.pending)) {
-		/*
-		 * this may be causing our panic - report it
-		 */
-		printk(KERN_CRIT
-		       "CPU%u: smp_call_function timeout for %p(%p)\n"
-		       "      callmap %lx pending %lx, %swait\n",
-		       smp_processor_id(), func, info, cpus_addr(*callmap),
-		       cpus_addr(*data.pending), wait ? "" : "no ");
-
-		/*
-		 * TRACE
-		 */
-	retry:
-		timeout = jiffies + (5 * HZ);
-		while (!cpumask_empty(data.pending) && time_before(jiffies, timeout))
-			barrier();
-
-		if (cpumask_empty(data.pending))
-			printk(KERN_CRIT "     RESOLVED\n");
-		else {
-			printk(KERN_CRIT "     STILL STUCK\n");
-			printk(KERN_CRIT "     Try Again\n");
-			goto retry;
-		}
-	}
-
-	/*
-	 * whatever happened, we're done with the data, so release it
-	 */
-	smp_call_function_data = NULL;
-	raw_spin_unlock(&smp_call_function_lock);
-
-	local_bh_enable();
-
-	if (!cpumask_empty(data.pending)) {
-		ret = -ETIMEDOUT;
-		goto out;
-	}
-
-	if (wait)
-		while (!cpumask_empty(data.unfinished))
-			barrier();
-
- out:
-
- free_unfinished:
-	free_cpumask_var(data.unfinished);
- free_pending:
-	free_cpumask_var(data.pending);
- free_callmap:
-	free_cpumask_var(callmap);
-
-
-	return;
-}
-EXPORT_SYMBOL(smp_call_function_many);
-
-int smp_call_function(void (*func)(void *info), void *info, int wait)
-{
-	smp_call_function_many(cpu_online_mask, func, info, wait);
-
-	return 0;
-}
-EXPORT_SYMBOL_GPL(smp_call_function);
-
-int smp_call_function_single(int cpu, void (*func)(void *info), void *info,
-			     int wait)
-{
-	/* prevent preemption and reschedule on another processor */
-	int current_cpu = get_cpu();
-	int ret = 0;
-
-	if (cpu == current_cpu) {
-		local_irq_disable();
-		func(info);
-		local_irq_enable();
-	} else
-		smp_call_function_many(get_cpu_mask(cpu),
-				       func, info, wait);
-
-	put_cpu();
-
-	return ret;
-}
-EXPORT_SYMBOL_GPL(smp_call_function_single);
-
-/*
- * for caller who has a pre-allocated data structure
- */
-void __smp_call_function_single(int cpu, struct call_single_data *data,
-				int wait)
-{
-	/* Can deadlock when called with interrupts disabled */
-	WARN_ON_ONCE(wait && irqs_disabled() && !oops_in_progress);
-
-	smp_call_function_single(cpu, data->func, data->info, wait);
-}
-
-/*
- * ipi_call_function - handle IPI from smp_call_function()
- *
- * Note that we copy data out of the cross-call structure and then
- * let the caller know that we're here and have done with their data
- */
-static void ipi_call_function(unsigned int cpu)
-{
-	struct smp_call_struct *data = smp_call_function_data;
-	void (*func)(void *info) = data->func;
-	void *info = data->info;
-	int wait = data->wait;
-
-	cpumask_clear_cpu(cpu, data->pending);
-
-	trace_off_mark_irq(0x300, (unsigned long)func);
-	func(info);
-	trace_off_mark_irq(0x3ff, 0);
-
-	if (wait)
-		cpumask_clear_cpu(cpu, data->unfinished);
-}
-#endif /* CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION */
-
 #ifdef arch_trigger_all_cpu_backtrace
 /*
  * Based on arch/x86/kernel/apic/hw_nmi.c:
@@ -998,7 +802,6 @@ asmlinkage void __exception_irq_entry do_IPI(int ipinr, struct pt_regs *regs)
 		trace_off_mark_irq_dtl(0x45f, 0);
 		break;
 
-#ifndef CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION
 	case IPI_CALL_FUNC:
 		trace_off_mark_irq_dtl(0x420, ipinr);
 		irq_enter();
@@ -1014,16 +817,6 @@ asmlinkage void __exception_irq_entry do_IPI(int ipinr, struct pt_regs *regs)
 		irq_exit();
 		trace_off_mark_irq_dtl(0x43f, 0);
 		break;
-
-#else
-	case IPI_CALL_FUNC:
-		ipi_call_function(cpu);
-		break;
-
-	case IPI_CALL_FUNC_SINGLE:
-		ipi_call_function(cpu);
-		break;
-#endif /* CONFIG_EJ_ARCH_HAVE_SMP_CALL_FUNCTION */
 
 	case IPI_CPU_STOP:
 		trace_off_mark_irq_dtl(0x440, ipinr);

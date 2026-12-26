@@ -624,7 +624,7 @@ ssboot_basic_read_file_page(struct ssboot_bo_prof_file_data **data, int num, cha
 		}
 		get_file(file);
 
-		pos = (file_data+i)->offset << PAGE_CACHE_SHIFT;
+		pos = (loff_t)(file_data+i)->offset << PAGE_CACHE_SHIFT;
 		kernel_read(file, pos, buf, PAGE_SIZE);
 
 		/* close file */

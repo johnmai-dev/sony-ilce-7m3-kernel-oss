@@ -190,6 +190,11 @@ remap_area_supersections(unsigned long virt, unsigned long pfn,
 }
 #endif
 
+__attribute__((weak)) struct vm_struct *ioremap_get_vm_area_hook(unsigned long size, void *caller)
+{
+	return get_vm_area_caller(size, VM_IOREMAP, caller);
+}
+
 void __iomem * __arm_ioremap_pfn_caller(unsigned long pfn,
 	unsigned long offset, size_t size, unsigned int mtype, void *caller)
 {
@@ -222,7 +227,7 @@ void __iomem * __arm_ioremap_pfn_caller(unsigned long pfn,
 	 */
 	size = PAGE_ALIGN(offset + size);
 
-	area = get_vm_area_caller(size, VM_IOREMAP, caller);
+	area = ioremap_get_vm_area_hook(size, caller);
  	if (!area)
  		return NULL;
  	addr = (unsigned long)area->addr;

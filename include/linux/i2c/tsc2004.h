@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 #ifndef __LINUX_I2C_TSC2004_H
 #define __LINUX_I2C_TSC2004_H
 

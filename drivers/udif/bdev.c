@@ -394,16 +394,21 @@ void __udif_bdev_resume(struct gendisk *disk)
 
 		sb = get_super(bdev);
 		if (!sb)
+		{
+			bdput(bdev);
 			continue;
+		}
 
 		if (sb->s_flags & MS_RDONLY) {
 			drop_super(sb);
+			bdput(bdev);
 			continue;
 		}
 
 		drop_super(sb);
 		printk("invalidate %s partition %d\n", disk->disk_name, i);
 		__invalidate_device(bdev, true);
+		bdput(bdev);
 	}
 }
 
@@ -529,7 +534,6 @@ UDIF_ERR __udif_bdev_add_disk(UDIF_BDEV *dev)
 	disk->first_minor = dev->node->first_minor;
 	disk->minors = dev->node->nr_minor;
 	disk->fops = &udif_fops;
-	disk->flags = dev->flags;
 	disk->private_data = dev;
 
 #ifdef CONFIG_BLK_DEV_DECOMPRESS

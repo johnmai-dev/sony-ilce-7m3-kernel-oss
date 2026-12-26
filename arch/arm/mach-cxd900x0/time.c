@@ -61,10 +61,39 @@ unsigned long long notrace sched_clock(void)
 	return cyc_to_fixed_sched_clock(&cd, cyc, (u32)~0, SC_MULT, SC_SHIFT);
 }
 
-static void notrace cxd900x0_update_sched_clock(void)
+static DEFINE_CLOCK_DATA(ts);
+static unsigned long long notrace
+cxd900x0_timestamp(void)
+{
+	extern int sched_clock_running;
+
+	if (unlikely(!sched_clock_running))
+		return 0;
+
+	return cyc_to_fixed_sched_clock(&ts, read_freerun(), (u32)~0, SC_MULT, SC_SHIFT);
+}
+
+#ifdef CONFIG_SNSC_BOOT_TIME
+unsigned long long notrace
+boot_time_cpu_clock(int cpu)
+{
+	return cxd900x0_timestamp();
+}
+#endif /* CONFIG_SNSC_BOOT_TIME */
+
+#ifdef CONFIG_PRINTK
+unsigned long long notrace
+printk_cpu_clock(int cpu)
+{
+	return cxd900x0_timestamp();
+}
+#endif /* CONFIG_PRINTK */
+
+void notrace cxd900x0_update_sched_clock(void)
 {
 	u32 cyc = read_freerun();
 	update_sched_clock(&cd, cyc, (u32)~0);
+	update_sched_clock(&ts, cyc, (u32)~0);
 }
 
 static void cxd900x0_sched_clock_init(void)
@@ -73,6 +102,7 @@ static void cxd900x0_sched_clock_init(void)
 			       32, SCHED_TICK_RATE, SC_MULT, SC_SHIFT);
 	/* hand over */
 	cd.epoch_ns = cyc_to_ns((u64)read_freerun(), SC_MULT, SC_SHIFT);
+	ts = cd;
 }
 
 unsigned long cxd4115_read_cycles(void)
@@ -287,9 +317,11 @@ void cxd900x0_timer_early_init(void)
 {
 	/* (note) TIMER CLK and PCLK are enabled. (default) */
 
-	cd.epoch_ns       = 0;
 	cd.epoch_cyc      = 0;
 	cd.epoch_cyc_copy = 0;
+	ts.epoch_ns       = 0;
+	ts.epoch_cyc      = 0;
+	ts.epoch_cyc_copy = 0;
 
 	/* already running ? */
 	if (readl_relaxed(VA_TIMER(TIMER_FOR_SCHED)+CXD90014_TIMERCTL)

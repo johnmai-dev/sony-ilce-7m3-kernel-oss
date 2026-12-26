@@ -1,3 +1,4 @@
+/* 2011-08-10: File added and changed by Sony Corporation */
 /*
  *  File Name		: linux/drivers/usb/host/ehci-ne1.c
  *  Function		: EHCI

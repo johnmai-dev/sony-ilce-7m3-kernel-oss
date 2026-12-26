@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /* linux/arch/arm/mach-exynos4/platsmp.c
  *
  * Copyright (c) 2010-2011 Samsung Electronics Co., Ltd.

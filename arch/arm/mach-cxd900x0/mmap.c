@@ -112,3 +112,40 @@ int phys_mem_access_prot_allowed(struct file *file, unsigned long pfn,
 	}
 	return 0;
 }
+
+#ifdef CONFIG_CXD900X0_IOREMAP_RESERVE
+#include <linux/vmalloc.h>
+#include <mach/vmalloc.h>
+
+struct vm_area_info {
+	unsigned long size;
+	unsigned long start, end;
+};
+
+static struct vm_area_info cxd900x0_vm_areas[] = {
+	{ IOREMAP_RSV1_UNIT, IOREMAP_RSV1_START, IOREMAP_RSV1_END },
+	{ IOREMAP_RSV2_UNIT, IOREMAP_RSV2_START, IOREMAP_RSV2_END },
+};
+
+struct vm_struct *ioremap_get_vm_area_hook(unsigned long size,
+					   void *caller)
+{
+	int i;
+	struct vm_area_info *p = cxd900x0_vm_areas;
+	struct vm_struct *area = NULL;
+
+	for (i = 0; i < ARRAY_SIZE(cxd900x0_vm_areas); i++) {
+		if (p->size == size) {
+			area = __get_vm_area_caller(size, VM_IOREMAP,
+						    p->start, p->end,
+						    caller);
+			break;
+		}
+		p++;
+	}
+	if (!area) {
+		area = get_vm_area_caller(size, VM_IOREMAP, caller);
+	}
+	return area;
+}
+#endif /* CONFIG_CXD900X0_IOREMAP_RESERVE */

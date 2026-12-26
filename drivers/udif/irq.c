@@ -43,13 +43,14 @@ UDIF_INTR name = { \
 static irqreturn_t udif_handler(int irq, void *dev_id)
 {
 	UDIF_INTRPT *intr = dev_id;
-	UDIF_DECLARE_INTR(hndl, irq, intr->data);
+	UDIF_DECLARE_INTR(hndl, irq, NULL);
 	int ret;
 
 	if (unlikely(!intr)) {
 		UDIF_PERR("invalid interrupt irq = %d\n", irq);
 		return IRQ_NONE;
 	}
+	hndl.data = intr->data;
 
 	if (unlikely(intr->irq != irq)) {
 		UDIF_PERR("%s: Wrong irq = %d, expected irq = %d\n", intr->name, irq, intr->irq);

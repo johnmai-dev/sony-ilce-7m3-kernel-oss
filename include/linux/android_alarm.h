@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /* include/linux/android_alarm.h
  *
  * Copyright (C) 2006-2007 Google, Inc.

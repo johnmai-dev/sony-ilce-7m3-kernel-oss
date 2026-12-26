@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /*
  * hwlat_detector.c - A simple Hardware Latency detector.
  *

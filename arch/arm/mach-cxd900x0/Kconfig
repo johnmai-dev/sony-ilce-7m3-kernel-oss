@@ -67,6 +67,9 @@ config OOM_CALLBACK
 	  Print something useful during OOM,
 	  and then send SEGV to fall into EM.
 
+config CXD900X0_IOREMAP_RESERVE
+	bool "Reserve VM area for ioremap"
+
 comment "Development support"
 config CXD900X0_FPGA
 	bool "FPGA board"

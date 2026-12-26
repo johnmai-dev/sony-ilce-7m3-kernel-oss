@@ -386,11 +386,20 @@ static int pci_device_remove(struct device * dev)
 {
 	struct pci_dev * pci_dev = to_pci_dev(dev);
 	struct pci_driver * drv = pci_dev->driver;
+	char buf[64];
+	unsigned char busno = 0xff;
 
 	if (drv) {
 		if (drv->remove) {
 			pm_runtime_get_sync(dev);
+			if (pci_dev->bus) {
+				busno = pci_dev->bus->number;
+			}
+			scnprintf(buf, sizeof buf, "B pci_device_remove %02x:%02x:%x", busno, PCI_SLOT(pci_dev->devfn), PCI_FUNC(pci_dev->devfn));
+			BOOT_TIME_ADD1(buf);
 			drv->remove(pci_dev);
+			buf[0] = 'E';
+			BOOT_TIME_ADD1(buf);
 			pm_runtime_put_noidle(dev);
 		}
 		pci_dev->driver = NULL;

@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *  linux/mm/mempool.c
  *
@@ -216,6 +216,10 @@ void * mempool_alloc(mempool_t *pool, gfp_t gfp_mask)
 	gfp_mask |= __GFP_NOWARN;	/* failures are OK */
 
 	gfp_temp = gfp_mask & ~(__GFP_WAIT|__GFP_IO);
+#ifdef CONFIG_EJ_PGD_PREALLOC
+	if (gfp_mask & __GFP_PREALLOC)
+		goto prefer_pool;
+#endif
 
 repeat_alloc:
 
@@ -223,6 +227,9 @@ repeat_alloc:
 	if (likely(element != NULL))
 		return element;
 
+#ifdef CONFIG_EJ_PGD_PREALLOC
+prefer_pool:
+#endif
 	spin_lock_irqsave(&pool->lock, flags);
 	if (likely(pool->curr_nr)) {
 		element = remove_element(pool);

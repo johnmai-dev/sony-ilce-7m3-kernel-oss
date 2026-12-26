@@ -232,11 +232,18 @@ static int _cxd900x0_pm_enter(int mode)
 
 	cpu_init();
 
+	cxd900x0_timer_early_init();
 #ifdef CONFIG_WARM_BOOT_IMAGE
 	if (!err && PM_SUSPEND_DISK == pm_get_state() && !pm_is_mem_alive()) {
 		extern void clear_logbuf(void);
+#ifdef CONFIG_THREAD_MONITOR
+		extern void tmonitor_clear(void);
+#endif
 		if (!logbuf_noclear) {
 			clear_logbuf();
+#ifdef CONFIG_THREAD_MONITOR
+			tmonitor_clear();
+#endif
 		}
 		printk("WARMBOOT\n");
 #ifdef CONFIG_SNSC_SSBOOT
@@ -253,7 +260,6 @@ static int _cxd900x0_pm_enter(int mode)
 #ifdef CONFIG_SNSC_DEBUG_PROFILE
 	profile_soft_init();
 #endif
-	cxd900x0_timer_early_init();
 
 	return err;
 }
@@ -313,6 +319,8 @@ static int cxd900x0_pm_prepare(void)
 
 static int cxd900x0_pm_enter(suspend_state_t state)
 {
+	extern void cxd900x0_update_sched_clock(void);
+	cxd900x0_update_sched_clock();
 	watchdog_touch();
 	return _cxd900x0_pm_enter(PM_ENTER_NORMAL);
 }

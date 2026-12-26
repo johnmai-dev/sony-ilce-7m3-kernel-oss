@@ -30,7 +30,7 @@
 #define __SNSC_NLVER_H__
 
 /* Sony CE Linux kernel version */
-#define NSCLINUX_RELEASE     "8.2-DI13_20160219"
+#define NSCLINUX_RELEASE     "8.2-DI13_20240412"
 
 int  nlver_init(void);
 int  nlver_add(const char *name, const char *verstr);

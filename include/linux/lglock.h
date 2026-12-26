@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * Specialised local-global spinlock. Can only be declared as global variables
  * to avoid overhead and keep things simple (and we don't want to start using

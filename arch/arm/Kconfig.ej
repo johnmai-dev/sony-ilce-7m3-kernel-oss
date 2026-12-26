@@ -140,3 +140,7 @@ config EJ_PCI_RES_START_ZERO
 	bool "Allow resource start zero"
 	depends on PCI
 	default y if ARCH_EJ
+
+config EJ_PGD_PREALLOC
+	bool "Prealloc PGD"
+	default y if ARCH_EJ

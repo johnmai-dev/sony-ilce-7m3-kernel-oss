@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * This file holds USB constants and structures that are needed for
  * USB device APIs.  These are used by the USB device model, which is
@@ -43,6 +44,7 @@
  */
 extern const char *usb_speed_string(enum usb_device_speed speed);
 
+#define USB_DT_INTERFACE_ASSOCIATION_SIZE	8
 
 /**
  * usb_state_string - Returns human readable name for the state.

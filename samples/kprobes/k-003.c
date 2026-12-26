@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  *  k-003.c - Multiple kprobes with the different probe point for the kernel
  *  function 'do_fork' and 'sys_gettimeofday'.

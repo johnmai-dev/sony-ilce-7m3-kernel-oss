@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 #ifndef __LINUX_UACCESS_H__
 #define __LINUX_UACCESS_H__
 

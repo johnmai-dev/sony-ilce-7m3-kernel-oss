@@ -1,4 +1,4 @@
-/* 2016-06-14: File added by Sony Corporation */
+/* 2024-05-13: File added by Sony Group Corporation */
 /*
  * syscall-statistics-user-space.c - collects the syscalls-kprobe-relay
  *					output to per-cpu files

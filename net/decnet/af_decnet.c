@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 
 /*
  * DECnet       An implementation of the DECnet protocol suite for the LINUX
@@ -679,6 +680,9 @@ static int dn_create(struct net *net, struct socket *sock, int protocol,
 		     int kern)
 {
 	struct sock *sk;
+
+	if (protocol < 0 || protocol > SK_PROTOCOL_MAX)
+		return -EINVAL;
 
 	if (!net_eq(net, &init_net))
 		return -EAFNOSUPPORT;

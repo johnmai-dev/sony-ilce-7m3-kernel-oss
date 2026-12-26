@@ -10,11 +10,6 @@ config SNSC_ROOTFS_NOATIME
         depends on SNSC
         default y
 
-config SNSC_REPLACE_LOCAL_IRQ_DISABLE_FOR_BLK_CPU_DONE
-        bool "Use preempt_disable() for protecting blk_cpu_done list"
-        depends on SNSC && PREEMPT_RT_FULL
-        default n
-
 endmenu
 
 endif # BLOCK

@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * iop13xx PCI support
  * Copyright (c) 2005-2006, Intel Corporation.

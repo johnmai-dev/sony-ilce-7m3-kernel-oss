@@ -989,6 +989,11 @@ static void __init change_init_pte(pmd_t *pmd, unsigned long addr,
 {
 	pte_t *pte_base, *pte;
 	int pmd_is_table = ((pmd_val(*pmd) & PMD_TYPE_MASK) == PMD_TYPE_TABLE);
+	pgprot_t prot = __pgprot(PAGE_KERNEL_EXEC);
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+	int type;
+	extern int get_reserved_mem_type(unsigned long phys);
+#endif /* CONFIG_SNSC_MEMORY_RESERVE_SUPPORT */
 
 	/*
 	 * If pmd type is table, that means we have alread changed the pmd
@@ -1011,7 +1016,14 @@ static void __init change_init_pte(pmd_t *pmd, unsigned long addr,
 
 	pte = pte_base + pte_index(addr);
 	do {
-		set_pte_ext(pte, pfn_pte(pfn, __pgprot(PAGE_KERNEL_EXEC)), 0);
+#ifdef CONFIG_SNSC_MEMORY_RESERVE_SUPPORT
+		if ((type = get_reserved_mem_type(__pfn_to_phys(pfn))) >= 0) {
+			prot = __pgprot(mem_types[type].prot_pte);
+		} else {
+			prot = __pgprot(PAGE_KERNEL_EXEC);
+		}
+#endif /* CONFIG_SNSC_MEMORY_RESERVE_SUPPORT */
+		set_pte_ext(pte, pfn_pte(pfn, prot), 0);
 		pfn++;
 	} while (pte++, addr += PAGE_SIZE, addr != end);
 
@@ -1030,13 +1042,10 @@ void __init change_mapping(struct map_desc *md)
 #endif
 {
 	unsigned long phys, addr, length, end;
-	const struct mem_type *type;
 	pgd_t *pgd;
 
 	if (!use_4kb_mapping)
 		return;
-
-	type = &mem_types[md->type];
 
 	addr = md->virtual & PAGE_MASK;
 	phys = (unsigned long)__pfn_to_phys(md->pfn);

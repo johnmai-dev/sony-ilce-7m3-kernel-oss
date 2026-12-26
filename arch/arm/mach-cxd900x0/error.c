@@ -49,8 +49,19 @@
 extern void (*amba2_console_idle_callback)(void);
 #endif /* ERRIND_USE_CONSOLE_CALLBACK */
 
-static unsigned long errind_led = 0xffffffffUL;
-module_param_named(led, errind_led, port, S_IRUSR|S_IWUSR);
+/* ERRIND LEDs */
+#define PORT_UNDEF 0xffffffffUL
+#define N_ERRIND_LED 2
+static unsigned long errind_led[N_ERRIND_LED] = {
+	PORT_UNDEF,
+	PORT_UNDEF,
+};
+module_param_named(led,   errind_led[0], port, S_IRUSR|S_IWUSR);
+module_param_named(led_2, errind_led[1], port, S_IRUSR|S_IWUSR);
+
+/* ERRIND mode */
+static int errind_led_pro = 0;
+module_param_named(led_pro, errind_led_pro, int, S_IRUSR|S_IWUSR);
 
 static struct {
 	unsigned int   unit;
@@ -71,10 +82,12 @@ struct errind_ctrl {
 static const struct errind_ctrl errind_user = { 1500, 200, 200,   0, 3,"337" };
 static const struct errind_ctrl errind_oom  = { 1500,1000, 500,1500, 1,"3" };
 static const struct errind_ctrl errind_oops = { 1500,  50,   0,   0, 1,"1" };
+static const struct errind_ctrl errind_emg  = { 1500, 125,   0,   0, 1,"1" };
 static const struct errind_ctrl *errind_ctrls[] = {
 	&errind_user,
 	&errind_oom,
 	&errind_oops,
+	&errind_emg,
 };
 
 static int errind_event = ERRIND_NONE;
@@ -83,18 +96,22 @@ static const struct errind_ctrl *errind_ctl = NULL;
 /* LED driver */
 static void set_led(int on)
 {
-	unsigned int port, bit;
+	int i;
 
-	if (0xffffffffUL == errind_led)
-		return;
+	for (i = 0; i < N_ERRIND_LED; i++) {
+		unsigned int port, bit;
 
-	port = errind_led & 0xff;
-	bit  = (errind_led >> 8) & 0xff;
+		if (PORT_UNDEF == errind_led[i])
+			continue;
 
-	if (on)
-		writel_relaxed(1 << bit, VA_GPIO(port, WDATA) + GPIO_CLR);
-	else
-		writel_relaxed(1 << bit, VA_GPIO(port, WDATA) + GPIO_SET);
+		port = errind_led[i] & 0xff;
+		bit  = (errind_led[i] >> 8) & 0xff;
+
+		if (on)
+			writel_relaxed(1 << bit, VA_GPIO(port, WDATA) + GPIO_CLR);
+		else
+			writel_relaxed(1 << bit, VA_GPIO(port, WDATA) + GPIO_SET);
+	}
 }
 
 #ifdef ERRIND_USE_CONSOLE_CALLBACK
@@ -346,7 +363,10 @@ static void errind_handler(struct pt_regs *regs)
 
 	/* analyze */
 	code = ERRIND_OOPS;
-	if (user_mode(regs)) {
+	if (0 != errind_led_pro) {
+		code = ERRIND_EMG;
+
+	} else if (user_mode(regs)) {
 		code = ERRIND_USER;
 		if (test_tsk_thread_flag(current, TIF_MEMDIE)) {
 			code = ERRIND_OOM;

@@ -596,3 +596,4 @@ config PAGECACHE_PREALLOC
 if SNSC
 source "mm/Kconfig.snsc"
 endif
+source "mm/Kconfig.ej"

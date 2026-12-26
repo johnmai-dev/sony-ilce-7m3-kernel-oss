@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * Driver for the NXP ISP1760 chip
  *
@@ -1263,7 +1263,7 @@ leave:
  * Sometimes interrupts are not generated when ATL (not INT?) completion occurs.
  * One solution suggested in the errata is to use SOF interrupts _instead_of_
  * ATL done interrupts (the "instead of" might be important since it seems
- * enabling ATL interrupts also causes the chip to sometimes - rarely - ""
+ * enabling ATL interrupts also causes the chip to sometimes - rarely - "forget"
  * to set the PTD's done bit in addition to not generating an interrupt!).
  *
  * So if we use SOF + ATL interrupts, we sometimes get stale PTDs since their

@@ -134,15 +134,15 @@ function cutdown
         cutdown $i; \
     done)
 
-(cd sound && \
-    for i in aoa drivers i2c isa mips parisc pci pcmcia ppc soc sparc synth; \
-    do \
-        cutdown $i; \
-    done)
-(cd sound/oss && \
-    for i in ac97* ad* aedp* au1550* bt* cs* emu* es* i810* msnd* nec* nm* opl* pas* pss* sb* sh* sscape* swarm* trident* trix* via* vwsnd* waveartist*
-    do \
-        cutdown $i; \
-    done)
+#(cd sound && \
+#    for i in aoa drivers i2c isa mips parisc pci pcmcia ppc soc sparc synth; \
+#    do \
+#        cutdown $i; \
+#    done)
+#(cd sound/oss && \
+#    for i in ac97* ad* aedp* au1550* bt* cs* emu* es* i810* msnd* nec* nm* opl* pas* pss* sb* sh* sscape* swarm* trident* trix* via* vwsnd* waveartist*
+#    do \
+#        cutdown $i; \
+#    done)
 
 #/bin/rm -f setup-ebony setup-pc setup-tx49

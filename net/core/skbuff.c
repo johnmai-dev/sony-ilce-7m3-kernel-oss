@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  *	Routines having to do with the 'struct sk_buff' memory handlers.
  *
@@ -184,11 +185,20 @@ struct sk_buff *__alloc_skb(unsigned int size, gfp_t gfp_mask,
 		goto out;
 	prefetchw(skb);
 
-	size = SKB_DATA_ALIGN(size);
-	data = kmalloc_node_track_caller(size + sizeof(struct skb_shared_info),
-			gfp_mask, node);
+	/* We do our best to align skb_shared_info on a separate cache
+	 * line. It usually works because kmalloc(X > SMP_CACHE_BYTES) gives
+	 * aligned memory blocks, unless SLUB/SLAB debug is enabled.
+	 * Both skb->head and skb_shared_info are cache line aligned.
+	 */
+	size += SKB_DATA_ALIGN(sizeof(struct skb_shared_info));
+	data = kmalloc_node_track_caller(size, gfp_mask, node);
 	if (!data)
 		goto nodata;
+	/* kmalloc(size) might give us more room than requested.
+	 * Put skb_shared_info exactly at the end of allocated zone,
+	 * to allow max possible filling before reallocation.
+	 */
+	size = SKB_WITH_OVERHEAD(ksize(data));
 	prefetchw(data + size);
 
 	/*
@@ -197,7 +207,8 @@ struct sk_buff *__alloc_skb(unsigned int size, gfp_t gfp_mask,
 	 * the tail pointer in struct sk_buff!
 	 */
 	memset(skb, 0, offsetof(struct sk_buff, tail));
-	skb->truesize = size + sizeof(struct sk_buff);
+	/* Account for allocated memory : skb + skb->head */
+	skb->truesize = SKB_TRUESIZE(size);
 	atomic_set(&skb->users, 1);
 	skb->head = data;
 	skb->data = data;
@@ -294,15 +305,8 @@ EXPORT_SYMBOL(dev_alloc_skb);
 
 static void skb_drop_list(struct sk_buff **listp)
 {
-	struct sk_buff *list = *listp;
-
+	kfree_skb_list(*listp);
 	*listp = NULL;
-
-	do {
-		struct sk_buff *this = list;
-		list = list->next;
-		kfree_skb(this);
-	} while (list);
 }
 
 static inline void skb_drop_fraglist(struct sk_buff *skb)
@@ -440,6 +444,17 @@ void kfree_skb(struct sk_buff *skb)
 	__kfree_skb(skb);
 }
 EXPORT_SYMBOL(kfree_skb);
+
+void kfree_skb_list(struct sk_buff *segs)
+{
+	while (segs) {
+		struct sk_buff *next = segs->next;
+
+		kfree_skb(segs);
+		segs = next;
+	}
+}
+EXPORT_SYMBOL(kfree_skb_list);
 
 /**
  *	consume_skb - free an skbuff
@@ -1326,7 +1341,7 @@ int skb_copy_bits(const struct sk_buff *skb, int offset, void *to, int len)
 			memcpy(to,
 			       vaddr + skb_shinfo(skb)->frags[i].page_offset+
 			       offset - start, copy);
-			kunmap_skb_frag(vaddr);
+			kunmap_skb_frag_ext(vaddr, &skb_shinfo(skb)->frags[i]);
 
 			if ((len -= copy) == 0)
 				return 0;
@@ -1632,7 +1647,7 @@ int skb_store_bits(struct sk_buff *skb, int offset, const void *from, int len)
 			vaddr = kmap_skb_frag(frag);
 			memcpy(vaddr + frag->page_offset + offset - start,
 			       from, copy);
-			kunmap_skb_frag(vaddr);
+			kunmap_skb_frag_ext(vaddr, frag);
 
 			if ((len -= copy) == 0)
 				return 0;
@@ -1706,7 +1721,7 @@ __wsum skb_checksum(const struct sk_buff *skb, int offset,
 			vaddr = kmap_skb_frag(frag);
 			csum2 = csum_partial(vaddr + frag->page_offset +
 					     offset - start, copy, 0);
-			kunmap_skb_frag(vaddr);
+			kunmap_skb_frag_ext(vaddr, frag);
 			csum = csum_block_add(csum, csum2, pos);
 			if (!(len -= copy))
 				return csum;
@@ -1783,7 +1798,7 @@ __wsum skb_copy_and_csum_bits(const struct sk_buff *skb, int offset,
 							  frag->page_offset +
 							  offset - start, to,
 							  copy, 0);
-			kunmap_skb_frag(vaddr);
+			kunmap_skb_frag_ext(vaddr, frag);
 			csum = csum_block_add(csum, csum2, pos);
 			if (!(len -= copy))
 				return csum;
@@ -2248,6 +2263,9 @@ void skb_prepare_seq_read(struct sk_buff *skb, unsigned int from,
 	st->root_skb = st->cur_skb = skb;
 	st->frag_idx = st->stepped_offset = 0;
 	st->frag_data = NULL;
+#ifdef CONFIG_EJ_CURL_EXTENTION
+	st->cur_frag = NULL;
+#endif
 }
 EXPORT_SYMBOL(skb_prepare_seq_read);
 
@@ -2302,7 +2320,12 @@ next_skb:
 
 		if (abs_offset < block_limit) {
 			if (!st->frag_data)
+			{
 				st->frag_data = kmap_skb_frag(frag);
+#ifdef CONFIG_EJ_CURL_EXTENTION
+				st->cur_frag = frag;
+#endif
+			}
 
 			*data = (u8 *) st->frag_data + frag->page_offset +
 				(abs_offset - st->stepped_offset);
@@ -2311,7 +2334,7 @@ next_skb:
 		}
 
 		if (st->frag_data) {
-			kunmap_skb_frag(st->frag_data);
+			kunmap_skb_frag_ext(st->frag_data, st->cur_frag);
 			st->frag_data = NULL;
 		}
 
@@ -2320,9 +2343,12 @@ next_skb:
 	}
 
 	if (st->frag_data) {
-		kunmap_skb_frag(st->frag_data);
+		kunmap_skb_frag_ext(st->frag_data, st->cur_frag);
 		st->frag_data = NULL;
 	}
+#ifdef CONFIG_EJ_CURL_EXTENTION
+	st->cur_frag = NULL;
+#endif
 
 	if (st->root_skb == st->cur_skb && skb_has_frag_list(st->root_skb)) {
 		st->cur_skb = skb_shinfo(st->root_skb)->frag_list;
@@ -2348,7 +2374,7 @@ EXPORT_SYMBOL(skb_seq_read);
 void skb_abort_seq_read(struct skb_seq_state *st)
 {
 	if (st->frag_data)
-		kunmap_skb_frag(st->frag_data);
+		kunmap_skb_frag_ext(st->frag_data, st->cur_frag);
 }
 EXPORT_SYMBOL(skb_abort_seq_read);
 

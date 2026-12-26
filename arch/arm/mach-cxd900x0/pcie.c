@@ -806,8 +806,10 @@ static DEFINE_MUTEX(pcie_ctrl_mutex);
 void pcie_root_ctrl(int ch, int enable)
 {
 	struct pci_bus *b = NULL;
+	char buf[64];
 
-	BOOT_TIME_ADD1(ch ? "B PCI1 pcie_root_ctrl" : "B PCI0 pcie_root_ctrl");
+	scnprintf(buf, sizeof buf, "B PCI%d pcie_root_ctrl %d", ch, enable);
+	BOOT_TIME_ADD1(buf);
 	mutex_lock(&pcie_ctrl_mutex);
 
 	if (enable == pcie2_dme_enable[ch]) /* nothing to do */
@@ -815,7 +817,10 @@ void pcie_root_ctrl(int ch, int enable)
 
 	b = pci_find_bus(0, pcie_port[ch].root_busnr);
 	if (!b) {
-		printk(KERN_ERR "PCI%d:%s: BUS#%d not found\n", ch, __func__, pcie_port[ch].root_busnr);
+		scnprintf(buf, sizeof buf, "BUG:PCI%d:%s: BUS#%d not found",
+			  ch, __func__, pcie_port[ch].root_busnr);
+		BOOT_TIME_ADD1(buf);
+		printk(KERN_ERR "%s\n", buf);
 		BUG();
 	}
 
@@ -829,16 +834,24 @@ void pcie_root_ctrl(int ch, int enable)
 
 		pdev = pci_get_slot(b, PCI_DEVFN(0, 0));
 		if (!pdev) {
-			printk(KERN_ERR "PCI%d:%s: RC not found.\n", ch, __func__);
+			scnprintf(buf, sizeof buf, "BUG:PCI%d:%s: RC not found",
+				  ch, __func__);
+			BOOT_TIME_ADD1(buf);
+			printk(KERN_ERR "%s\n", buf);
 			BUG();
 		}
+		scnprintf(buf, sizeof buf, "B PCI%d: remove", ch);
+		BOOT_TIME_ADD1(buf);
 		pci_remove_bus_device(pdev);
+		scnprintf(buf, sizeof buf, "E PCI%d: remove", ch);
+		BOOT_TIME_ADD1(buf);
 		 /* Stop PCIe IP core */
 		pcie2_dme_ctrl(ch, 0);
 	}
 end:
+	scnprintf(buf, sizeof buf, "E PCI%d pcie_root_ctrl %d", ch, enable);
+	BOOT_TIME_ADD1(buf);
 	mutex_unlock(&pcie_ctrl_mutex);
-	BOOT_TIME_ADD1(ch ? "E PCI1 pcie_root_ctrl" : "E PCI0 pcie_root_ctrl");
 }
 EXPORT_SYMBOL(pcie_root_ctrl);
 
@@ -851,7 +864,10 @@ int pcie_slot_ctrl(int id, int enable)
 	char path[64];
 	char cmd[1];
 	int ret = 0;
+	char buf[64];
 
+	scnprintf(buf, sizeof buf, "B PCI pcie_slot_ctrl %d %d", id, enable);
+	BOOT_TIME_ADD1(buf);
 	mutex_lock(&pcie_ctrl_mutex);
 
 	scnprintf(path, sizeof path, PCIE_SLOT_FMT, id);
@@ -882,6 +898,8 @@ int pcie_slot_ctrl(int id, int enable)
 	ret = 0;
 
 end:
+	buf[0] = 'E';
+	BOOT_TIME_ADD1(buf);
 	mutex_unlock(&pcie_ctrl_mutex);
 	return ret;
 }
@@ -944,7 +962,10 @@ int pcie_hot_add(int busnr)
 	struct pci_dev *dev;
 	int num, fn;
 	int ret = 0;
+	char buf[64];
 
+	scnprintf(buf, sizeof buf, "B pcie_hot_add %d", busnr);
+	BOOT_TIME_ADD1(buf);
 	mutex_lock(&pcie_ctrl_mutex);
 
 	b = pci_find_bus(0, busnr);
@@ -984,6 +1005,8 @@ int pcie_hot_add(int busnr)
 	pci_bus_add_devices(b);
 
 out:
+	buf[0] = 'E';
+	BOOT_TIME_ADD1(buf);
 	mutex_unlock(&pcie_ctrl_mutex);
 	return ret;
 }
@@ -994,7 +1017,10 @@ int pcie_hot_remove(int busnr)
 	struct pci_bus *b;
 	int fn;
 	int ret = 0;
+	char buf[64];
 
+	scnprintf(buf, sizeof buf, "B pcie_hot_remove %d", busnr);
+	BOOT_TIME_ADD1(buf);
 	mutex_lock(&pcie_ctrl_mutex);
 
 	b = pci_find_bus(0, busnr);
@@ -1014,7 +1040,12 @@ int pcie_hot_remove(int busnr)
 		pci_dev_put(dev);
 	}
 
+	if (cxd900x0_pcie_hook && cxd900x0_pcie_hook->remove) {
+		(*cxd900x0_pcie_hook->remove)(b->self);
+	}
 out:
+	buf[0] = 'E';
+	BOOT_TIME_ADD1(buf);
 	mutex_unlock(&pcie_ctrl_mutex);
 	return ret;
 }
@@ -1025,3 +1056,5 @@ subsys_initcall(f_pcie2_dme_init);
 /*---------------------------------------------------------------------------
   END
 ---------------------------------------------------------------------------*/
+void (*pcie_xhci_reset)(int);
+EXPORT_SYMBOL(pcie_xhci_reset);

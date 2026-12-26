@@ -1,4 +1,4 @@
-/* 2016-06-14: File changed by Sony Corporation */
+/* 2024-05-13: File changed by Sony Group Corporation */
 /*
  * An RTC driver for the NVIDIA Tegra 200 series internal RTC.
  *

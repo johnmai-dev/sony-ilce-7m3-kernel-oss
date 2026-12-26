@@ -1,3 +1,4 @@
+/* 2024-05-13: File changed by Sony Group Corporation */
 #ifndef __SOUND_CORE_H
 #define __SOUND_CORE_H
 
@@ -120,6 +121,8 @@ struct snd_card {
 	int user_ctl_count;		/* count of all user controls */
 	struct list_head controls;	/* all controls for this card */
 	struct list_head ctl_files;	/* active control files */
+	struct mutex user_ctl_lock;	/* protects user controls against
+					   concurrent access */
 
 	struct snd_info_entry *proc_root;	/* root for soundcard specific files */
 	struct snd_info_entry *proc_id;	/* the card id */

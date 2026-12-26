@@ -1,4 +1,4 @@
-/* 2016-06-14: File added and changed by Sony Corporation */
+/* 2024-05-13: File added and changed by Sony Group Corporation */
 /*
  * k-002.c - Multiple Kprobes with the same probe point for the kernel
  * function 'do_fork'.

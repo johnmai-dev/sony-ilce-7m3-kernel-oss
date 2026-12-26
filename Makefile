@@ -1170,6 +1170,10 @@ headers_check: headers_install
 	$(Q)$(MAKE) $(hdr-inst)=include HDRCHECK=1
 	$(Q)$(MAKE) $(hdr-inst)=arch/$(hdr-arch)/include/asm $(hdr-dst) HDRCHECK=1
 
+PHONY += checkbuild
+checkbuild:
+	$(Q)python $(srctree)/scripts/script.py
+
 # ---------------------------------------------------------------------------
 # Modules
 
